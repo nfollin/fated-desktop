@@ -204,6 +204,17 @@ impl PttController {
         }
     }
 
+    pub fn disarm(&self, app: &AppHandle) {
+        self.configure(
+            app,
+            PttConfig {
+                armed: false,
+                key: String::new(),
+                game_only: false,
+            },
+        );
+    }
+
     pub fn stop(&self) {
         let (lock, cvar) = &*self.inner;
         if let Ok(mut shared) = lock.lock() {

@@ -1,3 +1,10 @@
 fn main() {
-    tauri_build::build()
+    let attributes = tauri_build::Attributes::new().app_manifest(
+        tauri_build::AppManifest::new().commands(&[
+            "set_ptt_config",
+            "set_voice_state",
+            "get_desktop_info",
+        ]),
+    );
+    tauri_build::try_build(attributes).expect("failed to run tauri-build");
 }

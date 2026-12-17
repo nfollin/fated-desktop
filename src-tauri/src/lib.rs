@@ -65,7 +65,11 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             show_main_window(app);
         }))
-        .plugin(tauri_plugin_opener::init())
+        .plugin(
+            tauri_plugin_opener::Builder::new()
+                .open_js_links_on_click(false)
+                .build(),
+        )
         .invoke_handler(tauri::generate_handler![
             set_ptt_config,
             set_voice_state,
@@ -86,7 +90,9 @@ pub fn run() {
                 .title("The Fated")
                 .inner_size(1280.0, 860.0)
                 .min_inner_size(380.0, 640.0)
-                .additional_browser_args("--disable-background-timer-throttling")
+                .additional_browser_args(
+                    "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-background-timer-throttling",
+                )
                 .on_navigation(move |url| match classify_navigation(url) {
                     NavigationDecision::AllowInApp => true,
                     NavigationDecision::OpenExternal => {
@@ -121,9 +127,19 @@ pub fn run() {
                         tauri::webview::PermissionResponse::Deny
                     }
                 })
-                .on_page_load(|_webview, payload| {
-                    if matches!(payload.event(), PageLoadEvent::Finished) {
-                        // Hook retained for diagnostics without injecting scripts.
+                .on_page_load(|webview, payload| {
+                    if matches!(payload.event(), PageLoadEvent::Started) {
+                        let url = payload.url();
+                        let on_voice = is_companion_origin(url) && url.path() == "/voice";
+                        if !on_voice {
+                            let app = webview.app_handle();
+                            if let Some(ptt) = app.try_state::<PttController>() {
+                                ptt.disarm(app);
+                            }
+                            if let Some(tray) = app.try_state::<TrayState>() {
+                                tray.set_voice_state(&VoiceStatePayload::default());
+                            }
+                        }
                     }
                 })
                 .build()?;
