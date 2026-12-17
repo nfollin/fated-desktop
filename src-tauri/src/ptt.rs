@@ -35,6 +35,27 @@ pub enum PttTransition {
     Released,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PttCombo {
+    pub modifiers: Vec<u16>,
+    pub key_vk: u16,
+}
+
+fn modifier_to_vk(token: &str) -> Option<u16> {
+    match token {
+        "Ctrl" => Some(0x11),       // VK_CONTROL
+        "Shift" => Some(0x10),      // VK_SHIFT
+        "Alt" => Some(0x12),        // VK_MENU
+        "LeftCtrl" => Some(0xA2),   // VK_LCONTROL
+        "RightCtrl" => Some(0xA3),  // VK_RCONTROL
+        "LeftShift" => Some(0xA0),  // VK_LSHIFT
+        "RightShift" => Some(0xA1), // VK_RSHIFT
+        "LeftAlt" => Some(0xA4),    // VK_LMENU
+        "RightAlt" => Some(0xA5),   // VK_RMENU
+        _ => None,
+    }
+}
+
 pub fn key_to_vk(key: &str) -> Option<u16> {
     if key.len() == 1 {
         let byte = key.as_bytes()[0];
@@ -52,13 +73,48 @@ pub fn key_to_vk(key: &str) -> Option<u16> {
         return None;
     }
     match key {
-        "Mouse4" => Some(0x05),    // VK_XBUTTON1
-        "Mouse5" => Some(0x06),    // VK_XBUTTON2
-        "CapsLock" => Some(0x14),  // VK_CAPITAL
-        "LeftAlt" => Some(0xA4),   // VK_LMENU
-        "RightCtrl" => Some(0xA3), // VK_RCONTROL
+        "Mouse4" => Some(0x05),     // VK_XBUTTON1
+        "Mouse5" => Some(0x06),     // VK_XBUTTON2
+        "Tab" => Some(0x09),        // VK_TAB
+        "CapsLock" => Some(0x14),   // VK_CAPITAL
+        "Space" => Some(0x20),      // VK_SPACE
+        "LeftShift" => Some(0xA0),  // VK_LSHIFT
+        "RightShift" => Some(0xA1), // VK_RSHIFT
+        "LeftCtrl" => Some(0xA2),   // VK_LCONTROL
+        "RightCtrl" => Some(0xA3),  // VK_RCONTROL
+        "LeftAlt" => Some(0xA4),    // VK_LMENU
+        "RightAlt" => Some(0xA5),   // VK_RMENU
+        "Semicolon" => Some(0xBA),
+        "Equal" => Some(0xBB),
+        "Comma" => Some(0xBC),
+        "Minus" => Some(0xBD),
+        "Period" => Some(0xBE),
+        "Slash" => Some(0xBF),
+        "Backquote" => Some(0xC0),
+        "BracketLeft" => Some(0xDB),
+        "Backslash" => Some(0xDC),
+        "BracketRight" => Some(0xDD),
+        "Quote" => Some(0xDE),
         _ => None,
     }
+}
+
+pub fn parse_ptt_combo(key: &str) -> Option<PttCombo> {
+    if key.is_empty() {
+        return None;
+    }
+    let parts: Vec<&str> = key.split('+').collect();
+    let (&last, prefix) = parts.split_last()?;
+    let key_vk = key_to_vk(last)?;
+    let mut modifiers = Vec::with_capacity(prefix.len());
+    for &mod_tok in prefix {
+        let vk = modifier_to_vk(mod_tok)?;
+        if modifiers.contains(&vk) {
+            return None;
+        }
+        modifiers.push(vk);
+    }
+    Some(PttCombo { modifiers, key_vk })
 }
 
 pub fn is_target_process_path(path: &str) -> bool {
@@ -69,7 +125,7 @@ pub fn is_target_process_path(path: &str) -> bool {
 #[derive(Debug, Default)]
 pub struct PttState {
     armed: bool,
-    vk: Option<u16>,
+    combo: Option<PttCombo>,
     game_only: bool,
     pressed: bool,
     awaiting_release_before_arm: bool,
@@ -81,12 +137,12 @@ impl PttState {
     }
 
     pub fn is_armed(&self) -> bool {
-        self.armed && self.vk.is_some()
+        self.armed && self.combo.is_some()
     }
 
-    pub fn current_vk(&self) -> Option<u16> {
+    pub fn current_combo(&self) -> Option<PttCombo> {
         if self.armed {
-            self.vk
+            self.combo.clone()
         } else {
             None
         }
@@ -97,8 +153,8 @@ impl PttState {
     }
 
     pub fn configure(&mut self, armed: bool, key: &str, game_only: bool) -> Option<PttTransition> {
-        let next_vk = key_to_vk(key);
-        let next_armed = armed && next_vk.is_some();
+        let next_combo = parse_ptt_combo(key);
+        let next_armed = armed && next_combo.is_some();
 
         if !next_armed {
             let transition = if self.pressed {
@@ -107,14 +163,14 @@ impl PttState {
                 None
             };
             self.armed = false;
-            self.vk = next_vk;
+            self.combo = next_combo;
             self.game_only = game_only;
             self.pressed = false;
             self.awaiting_release_before_arm = false;
             return transition;
         }
 
-        let binding_changed = !self.armed || self.vk != next_vk;
+        let binding_changed = !self.armed || self.combo != next_combo;
         let transition = if binding_changed && self.pressed {
             self.pressed = false;
             Some(PttTransition::Released)
@@ -129,7 +185,7 @@ impl PttState {
         }
 
         self.armed = true;
-        self.vk = next_vk;
+        self.combo = next_combo;
         self.game_only = game_only;
         transition
     }
@@ -240,7 +296,7 @@ fn watcher_loop(app: AppHandle, inner: Arc<(Mutex<PttShared>, Condvar)>) {
     let mut guard = lock.lock().expect("PTT state mutex poisoned");
 
     while !guard.stopped {
-        let Some(vk) = guard.state.current_vk() else {
+        let Some(combo) = guard.state.current_combo() else {
             guard = cvar.wait(guard).expect("PTT state mutex poisoned");
             continue;
         };
@@ -248,7 +304,7 @@ fn watcher_loop(app: AppHandle, inner: Arc<(Mutex<PttShared>, Condvar)>) {
         drop(guard);
 
         // Read async key state and optional foreground window strictly while armed.
-        let key_down = is_vk_down(vk);
+        let key_down = is_vk_down(combo.key_vk) && combo.modifiers.iter().all(|&m| is_vk_down(m));
         let game_focused = if game_only {
             is_the_isle_foreground()
         } else {
@@ -259,7 +315,7 @@ fn watcher_loop(app: AppHandle, inner: Arc<(Mutex<PttShared>, Condvar)>) {
         if guard.stopped {
             break;
         }
-        let transition = if guard.state.current_vk() == Some(vk) {
+        let transition = if guard.state.current_combo().as_ref() == Some(&combo) {
             guard.state.poll(key_down, game_focused)
         } else {
             None
@@ -365,7 +421,24 @@ mod tests {
         assert_eq!(key_to_vk("LeftAlt"), Some(0xA4));
         assert_eq!(key_to_vk("RightCtrl"), Some(0xA3));
 
-        for unsupported in ["", "a", "F0", "F13", "Space", "Enter", "Mouse1", "Shift"] {
+        assert_eq!(key_to_vk("Space"), Some(0x20));
+        assert_eq!(
+            parse_ptt_combo("Ctrl+Shift+V"),
+            Some(PttCombo {
+                modifiers: vec![0x11, 0x10],
+                key_vk: 0x56
+            })
+        );
+        assert_eq!(
+            parse_ptt_combo("Shift+Mouse4"),
+            Some(PttCombo {
+                modifiers: vec![0x10],
+                key_vk: 0x05
+            })
+        );
+        assert_eq!(parse_ptt_combo("Shift+Shift+V"), None);
+
+        for unsupported in ["", "a", "F0", "F13", "Enter", "Mouse1", "Shift"] {
             assert_eq!(key_to_vk(unsupported), None, "unexpected VK for {unsupported}");
         }
         for key in SUPPORTED_PTT_KEYS {
