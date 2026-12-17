@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>The Fated · Companion offline</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --ink: #2c241c;
+      --body: #4f4338;
+      --quiet: #6d5f52;
+      --line: #2c241c36;
+      --paper: #f9f7ef;
+      --rust: #8c4a23;
+      --focus: #aa501e;
+      --hover: #8c4a230b;
+      --serif: Georgia, "Times New Roman", serif;
+      font: 16px/1.5 "Segoe UI", system-ui, sans-serif;
+      background: linear-gradient(180deg, #fffefb, var(--paper) 52%, #eeece2);
+      color: var(--ink);
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        color-scheme: dark;
+        --paper: #141210;
+        --ink: #f3eee6;
+        --body: #d8d0c6;
+        --quiet: #b7aea3;
+        --line: #f3eee633;
+        --rust: #d4a07a;
+        --focus: #e2b089;
+        --hover: #f3eee612;
+        background: linear-gradient(180deg, #100e0c, var(--paper) 52%, #1a1613);
+      }
+    }
+    * { box-sizing: border-box }
+    body {
+      min-height: 100vh;
+      margin: 0;
+      display: grid;
+      place-items: center;
+      padding: 24px;
+    }
+    main {
+      width: min(100%, 480px);
+      border-top: 1px solid var(--ink);
+      border-bottom: 1px solid var(--line);
+      padding: 28px 0;
+    }
+    .kicker {
+      margin: 0 0 8px;
+      font-size: .85rem;
+      font-weight: 600;
+      letter-spacing: .04em;
+      text-transform: uppercase;
+      color: var(--rust);
+    }
+    h1 {
+      font-family: var(--serif);
+      font-weight: 400;
+      font-size: clamp(1.9rem, 4vw, 2.5rem);
+      line-height: 1.1;
+      letter-spacing: -.02em;
+      margin: 0 0 12px;
+    }
+    p {
+      margin: 0 0 18px;
+      color: var(--body);
+    }
+    .note {
+      font-size: .9rem;
+      color: var(--quiet);
+    }
+    a {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 42px;
+      padding: 0 18px;
+      border: 1px solid var(--rust);
+      border-radius: 2px;
+      background: var(--rust);
+      color: var(--paper);
+      font: 600 .94rem/1.25 "Segoe UI", system-ui, sans-serif;
+      text-decoration: none;
+    }
+    a:hover {
+      opacity: .92;
+    }
+    a:focus-visible {
+      outline: 3px solid var(--focus);
+      outline-offset: 3px;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <p class="kicker">The Fated · Desktop</p>
+    <h1>Companion unreachable</h1>
+    <p>Could not connect to The Fated at <strong>fated.laserfate.com</strong>. Check your internet connection and try again.</p>
+    <a href="https://fated.laserfate.com/">Retry connection</a>
+    <p class="note">Your Steam session and voice settings remain untouched.</p>
+  </main>
+</body>
+</html>

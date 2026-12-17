@@ -1,0 +1,437 @@
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter};
+
+pub const TARGET_GAME_PROCESS: &str = "TheIsleClient-Win64-Shipping.exe";
+pub const POLL_INTERVAL: Duration = Duration::from_millis(10);
+
+pub const SUPPORTED_PTT_KEYS: &[&str] = &[
+    "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M",
+    "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z",
+    "0", "1", "2", "3", "4", "5", "6", "7", "8", "9",
+    "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12",
+    "Mouse4", "Mouse5", "CapsLock", "LeftAlt", "RightCtrl",
+];
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PttConfig {
+    pub armed: bool,
+    pub key: String,
+    #[serde(default)]
+    pub game_only: bool,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+pub struct PttEventPayload {
+    pub pressed: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PttTransition {
+    Pressed,
+    Released,
+}
+
+pub fn key_to_vk(key: &str) -> Option<u16> {
+    if key.len() == 1 {
+        let byte = key.as_bytes()[0];
+        if byte.is_ascii_uppercase() || byte.is_ascii_digit() {
+            return Some(byte as u16);
+        }
+        return None;
+    }
+    if let Some(num) = key.strip_prefix('F') {
+        if let Ok(index) = num.parse::<u16>() {
+            if (1..=12).contains(&index) {
+                return Some(0x70 + index - 1);
+            }
+        }
+        return None;
+    }
+    match key {
+        "Mouse4" => Some(0x05),    // VK_XBUTTON1
+        "Mouse5" => Some(0x06),    // VK_XBUTTON2
+        "CapsLock" => Some(0x14),  // VK_CAPITAL
+        "LeftAlt" => Some(0xA4),   // VK_LMENU
+        "RightCtrl" => Some(0xA3), // VK_RCONTROL
+        _ => None,
+    }
+}
+
+pub fn is_target_process_path(path: &str) -> bool {
+    let filename = path.rsplit(['\\', '/']).next().unwrap_or("");
+    filename.eq_ignore_ascii_case(TARGET_GAME_PROCESS)
+}
+
+#[derive(Debug, Default)]
+pub struct PttState {
+    armed: bool,
+    vk: Option<u16>,
+    game_only: bool,
+    pressed: bool,
+    awaiting_release_before_arm: bool,
+}
+
+impl PttState {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn is_armed(&self) -> bool {
+        self.armed && self.vk.is_some()
+    }
+
+    pub fn current_vk(&self) -> Option<u16> {
+        if self.armed {
+            self.vk
+        } else {
+            None
+        }
+    }
+
+    pub fn game_only(&self) -> bool {
+        self.game_only
+    }
+
+    pub fn configure(&mut self, armed: bool, key: &str, game_only: bool) -> Option<PttTransition> {
+        let next_vk = key_to_vk(key);
+        let next_armed = armed && next_vk.is_some();
+
+        if !next_armed {
+            let transition = if self.pressed {
+                Some(PttTransition::Released)
+            } else {
+                None
+            };
+            self.armed = false;
+            self.vk = next_vk;
+            self.game_only = game_only;
+            self.pressed = false;
+            self.awaiting_release_before_arm = false;
+            return transition;
+        }
+
+        let binding_changed = !self.armed || self.vk != next_vk;
+        let transition = if binding_changed && self.pressed {
+            self.pressed = false;
+            Some(PttTransition::Released)
+        } else {
+            None
+        };
+
+        if binding_changed {
+            // Require observing the key released at least once after arming or
+            // rebinding so holding the arm button / binding key cannot latch mic on.
+            self.awaiting_release_before_arm = true;
+        }
+
+        self.armed = true;
+        self.vk = next_vk;
+        self.game_only = game_only;
+        transition
+    }
+
+    pub fn poll(&mut self, key_down: bool, game_focused: bool) -> Option<PttTransition> {
+        if !self.is_armed() {
+            if self.pressed {
+                self.pressed = false;
+                return Some(PttTransition::Released);
+            }
+            return None;
+        }
+
+        if self.awaiting_release_before_arm {
+            if !key_down {
+                self.awaiting_release_before_arm = false;
+            }
+            return None;
+        }
+
+        let active = key_down && (!self.game_only || game_focused);
+        if active && !self.pressed {
+            self.pressed = true;
+            Some(PttTransition::Pressed)
+        } else if !active && self.pressed {
+            self.pressed = false;
+            Some(PttTransition::Released)
+        } else {
+            None
+        }
+    }
+}
+
+pub struct PttController {
+    inner: Arc<(Mutex<PttShared>, Condvar)>,
+}
+
+struct PttShared {
+    state: PttState,
+    stopped: bool,
+}
+
+impl PttController {
+    pub fn spawn(app: AppHandle) -> Self {
+        let inner = Arc::new((
+            Mutex::new(PttShared {
+                state: PttState::new(),
+                stopped: false,
+            }),
+            Condvar::new(),
+        ));
+        let worker_inner = Arc::clone(&inner);
+        std::thread::Builder::new()
+            .name("fated-ptt-watcher".to_string())
+            .spawn(move || watcher_loop(app, worker_inner))
+            .expect("failed to spawn PTT watcher thread");
+        Self { inner }
+    }
+
+    pub fn configure(&self, app: &AppHandle, config: PttConfig) {
+        let transition = {
+            let (lock, cvar) = &*self.inner;
+            let mut shared = lock.lock().expect("PTT state mutex poisoned");
+            let transition = shared
+                .state
+                .configure(config.armed, &config.key, config.game_only);
+            cvar.notify_all();
+            transition
+        };
+        if let Some(t) = transition {
+            emit_transition(app, t);
+        }
+    }
+
+    pub fn stop(&self) {
+        let (lock, cvar) = &*self.inner;
+        if let Ok(mut shared) = lock.lock() {
+            shared.stopped = true;
+            cvar.notify_all();
+        }
+    }
+}
+
+impl Drop for PttController {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+fn emit_transition(app: &AppHandle, transition: PttTransition) {
+    let pressed = matches!(transition, PttTransition::Pressed);
+    let _ = app.emit("desktop-ptt", PttEventPayload { pressed });
+}
+
+fn watcher_loop(app: AppHandle, inner: Arc<(Mutex<PttShared>, Condvar)>) {
+    let (lock, cvar) = &*inner;
+    let mut guard = lock.lock().expect("PTT state mutex poisoned");
+
+    while !guard.stopped {
+        let Some(vk) = guard.state.current_vk() else {
+            guard = cvar.wait(guard).expect("PTT state mutex poisoned");
+            continue;
+        };
+        let game_only = guard.state.game_only();
+        drop(guard);
+
+        // Read async key state and optional foreground window strictly while armed.
+        let key_down = is_vk_down(vk);
+        let game_focused = if game_only {
+            is_the_isle_foreground()
+        } else {
+            true
+        };
+
+        guard = lock.lock().expect("PTT state mutex poisoned");
+        if guard.stopped {
+            break;
+        }
+        let transition = if guard.state.current_vk() == Some(vk) {
+            guard.state.poll(key_down, game_focused)
+        } else {
+            None
+        };
+        drop(guard);
+
+        if let Some(t) = transition {
+            emit_transition(&app, t);
+        }
+
+        guard = lock.lock().expect("PTT state mutex poisoned");
+        if guard.stopped {
+            break;
+        }
+        if guard.state.is_armed() {
+            let (next_guard, _) = cvar
+                .wait_timeout(guard, POLL_INTERVAL)
+                .expect("PTT state mutex poisoned");
+            guard = next_guard;
+        }
+    }
+}
+
+#[cfg(windows)]
+fn is_vk_down(vk: u16) -> bool {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+    // High bit indicates the key is currently down.
+    let state = unsafe { GetAsyncKeyState(vk as i32) };
+    (state as u16 & 0x8000) != 0
+}
+
+#[cfg(not(windows))]
+fn is_vk_down(_vk: u16) -> bool {
+    false
+}
+
+#[cfg(windows)]
+fn is_the_isle_foreground() -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+
+    struct HandleGuard(HANDLE);
+    impl Drop for HandleGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe {
+                    CloseHandle(self.0);
+                }
+            }
+        }
+    }
+
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.is_null() {
+            return false;
+        }
+        let mut pid: u32 = 0;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if pid == 0 {
+            return false;
+        }
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return false;
+        }
+        let _guard = HandleGuard(handle);
+
+        let mut buf = [0u16; 512];
+        let mut len = buf.len() as u32;
+        if QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut len) == 0 {
+            return false;
+        }
+        let path = String::from_utf16_lossy(&buf[..len as usize]);
+        is_target_process_path(&path)
+    }
+}
+
+#[cfg(not(windows))]
+fn is_the_isle_foreground() -> bool {
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_all_supported_keys_to_expected_virtual_keys() {
+        assert_eq!(key_to_vk("A"), Some(0x41));
+        assert_eq!(key_to_vk("V"), Some(0x56));
+        assert_eq!(key_to_vk("Z"), Some(0x5A));
+        assert_eq!(key_to_vk("0"), Some(0x30));
+        assert_eq!(key_to_vk("9"), Some(0x39));
+        assert_eq!(key_to_vk("F1"), Some(0x70));
+        assert_eq!(key_to_vk("F12"), Some(0x7B));
+        assert_eq!(key_to_vk("Mouse4"), Some(0x05));
+        assert_eq!(key_to_vk("Mouse5"), Some(0x06));
+        assert_eq!(key_to_vk("CapsLock"), Some(0x14));
+        assert_eq!(key_to_vk("LeftAlt"), Some(0xA4));
+        assert_eq!(key_to_vk("RightCtrl"), Some(0xA3));
+
+        for unsupported in ["", "a", "F0", "F13", "Space", "Enter", "Mouse1", "Shift"] {
+            assert_eq!(key_to_vk(unsupported), None, "unexpected VK for {unsupported}");
+        }
+        for key in SUPPORTED_PTT_KEYS {
+            assert!(key_to_vk(key).is_some(), "missing VK for {key}");
+        }
+    }
+
+    #[test]
+    fn arm_while_held_guard_requires_release_before_pressing() {
+        let mut ptt = PttState::new();
+        assert_eq!(ptt.configure(true, "V", false), None);
+
+        // Key was already down when armed: must stay unpressed until released.
+        assert_eq!(ptt.poll(true, true), None);
+        assert_eq!(ptt.poll(true, true), None);
+
+        // Key is released: clears guard without emitting Released since never pressed.
+        assert_eq!(ptt.poll(false, true), None);
+
+        // Next press emits Pressed, release emits Released.
+        assert_eq!(ptt.poll(true, true), Some(PttTransition::Pressed));
+        assert_eq!(ptt.poll(true, true), None);
+        assert_eq!(ptt.poll(false, true), Some(PttTransition::Released));
+        assert_eq!(ptt.poll(false, true), None);
+    }
+
+    #[test]
+    fn unarming_or_rebinding_while_pressed_releases_cleanly() {
+        let mut ptt = PttState::new();
+        ptt.configure(true, "V", false);
+        assert_eq!(ptt.poll(false, true), None);
+        assert_eq!(ptt.poll(true, true), Some(PttTransition::Pressed));
+
+        // Rebinding while pressed must emit Released and re-arm the held guard.
+        assert_eq!(
+            ptt.configure(true, "Mouse4", false),
+            Some(PttTransition::Released)
+        );
+        assert_eq!(ptt.poll(true, true), None);
+        assert_eq!(ptt.poll(false, true), None);
+        assert_eq!(ptt.poll(true, true), Some(PttTransition::Pressed));
+
+        // Disarming while pressed must emit Released.
+        assert_eq!(
+            ptt.configure(false, "Mouse4", false),
+            Some(PttTransition::Released)
+        );
+        assert!(!ptt.is_armed());
+    }
+
+    #[test]
+    fn game_only_gate_requires_the_isle_foreground_and_releases_on_alt_tab() {
+        let mut ptt = PttState::new();
+        ptt.configure(true, "F5", true);
+        assert_eq!(ptt.poll(false, false), None);
+
+        // Key pressed while another app is focused: stays silent.
+        assert_eq!(ptt.poll(true, false), None);
+
+        // Focus moves to The Isle: activates.
+        assert_eq!(ptt.poll(true, true), Some(PttTransition::Pressed));
+
+        // Alt-tab away while still holding: immediately releases.
+        assert_eq!(ptt.poll(true, false), Some(PttTransition::Released));
+
+        // Toggling game_only while already armed preserves release state.
+        assert_eq!(ptt.configure(true, "F5", false), None);
+        assert_eq!(ptt.poll(true, false), Some(PttTransition::Pressed));
+    }
+
+    #[test]
+    fn matches_the_isle_executable_name_case_insensitively() {
+        assert!(is_target_process_path(
+            r"C:\Program Files (x86)\Steam\steamapps\common\The Isle\TheIsle\Binaries\Win64\TheIsleClient-Win64-Shipping.exe"
+        ));
+        assert!(is_target_process_path("theisleclient-win64-shipping.exe"));
+        assert!(!is_target_process_path(r"C:\Windows\notepad.exe"));
+        assert!(!is_target_process_path(""));
+    }
+}

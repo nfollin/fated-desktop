@@ -1,0 +1,149 @@
+mod ptt;
+mod security;
+mod tray;
+
+use ptt::{PttConfig, PttController, SUPPORTED_PTT_KEYS};
+use security::{classify_navigation, is_companion_origin, is_microphone_allowed, NavigationDecision, COMPANION_URL};
+use serde::Serialize;
+use tauri::webview::{NewWindowResponse, PageLoadEvent};
+use tauri::{Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri_plugin_opener::OpenerExt;
+use tray::{setup_tray, show_main_window, TrayState, VoiceStatePayload};
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopInfo {
+    pub version: String,
+    pub platform: &'static str,
+    pub ptt_keys: &'static [&'static str],
+}
+
+#[tauri::command]
+fn set_ptt_config(
+    app: tauri::AppHandle,
+    webview: tauri::Webview,
+    ptt: tauri::State<'_, PttController>,
+    config: PttConfig,
+) -> Result<(), String> {
+    let url = webview.url().map_err(|err| err.to_string())?;
+    if !is_companion_origin(&url) {
+        return Err("forbidden_origin".to_string());
+    }
+    ptt.configure(&app, config);
+    Ok(())
+}
+
+#[tauri::command]
+fn set_voice_state(
+    webview: tauri::Webview,
+    tray: tauri::State<'_, TrayState>,
+    state: VoiceStatePayload,
+) -> Result<(), String> {
+    let url = webview.url().map_err(|err| err.to_string())?;
+    if !is_companion_origin(&url) {
+        return Err("forbidden_origin".to_string());
+    }
+    tray.set_voice_state(&state);
+    Ok(())
+}
+
+#[tauri::command]
+fn get_desktop_info(webview: tauri::Webview) -> Result<DesktopInfo, String> {
+    let url = webview.url().map_err(|err| err.to_string())?;
+    if !is_companion_origin(&url) {
+        return Err("forbidden_origin".to_string());
+    }
+    Ok(DesktopInfo {
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        platform: std::env::consts::OS,
+        ptt_keys: SUPPORTED_PTT_KEYS,
+    })
+}
+
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            show_main_window(app);
+        }))
+        .plugin(tauri_plugin_opener::init())
+        .invoke_handler(tauri::generate_handler![
+            set_ptt_config,
+            set_voice_state,
+            get_desktop_info
+        ])
+        .setup(|app| {
+            let tray_state = setup_tray(app.handle())?;
+            app.manage(tray_state);
+
+            let ptt_controller = PttController::spawn(app.handle().clone());
+            app.manage(ptt_controller);
+
+            let companion_url: url::Url = COMPANION_URL.parse()?;
+            let nav_handle = app.handle().clone();
+            let new_window_handle = app.handle().clone();
+
+            WebviewWindowBuilder::new(app, "main", WebviewUrl::External(companion_url))
+                .title("The Fated")
+                .inner_size(1280.0, 860.0)
+                .min_inner_size(380.0, 640.0)
+                .additional_browser_args("--disable-background-timer-throttling")
+                .on_navigation(move |url| match classify_navigation(url) {
+                    NavigationDecision::AllowInApp => true,
+                    NavigationDecision::OpenExternal => {
+                        let _ = nav_handle.opener().open_url(url.as_str(), None::<&str>);
+                        false
+                    }
+                    NavigationDecision::Block => false,
+                })
+                .on_new_window(move |url, _features| match classify_navigation(&url) {
+                    NavigationDecision::OpenExternal => {
+                        let _ = new_window_handle
+                            .opener()
+                            .open_url(url.as_str(), None::<&str>);
+                        NewWindowResponse::Deny
+                    }
+                    NavigationDecision::AllowInApp => {
+                        if let Some(window) = new_window_handle.get_webview_window("main") {
+                            let _ = window.navigate(url);
+                        }
+                        NewWindowResponse::Deny
+                    }
+                    NavigationDecision::Block => NewWindowResponse::Deny,
+                })
+                .on_permission_request(|webview, kind| {
+                    let allowed = webview
+                        .url()
+                        .is_ok_and(|url| is_microphone_allowed(&url))
+                        && matches!(kind, tauri::webview::PermissionKind::Microphone);
+                    if allowed {
+                        tauri::webview::PermissionResponse::Allow
+                    } else {
+                        tauri::webview::PermissionResponse::Deny
+                    }
+                })
+                .on_page_load(|_webview, payload| {
+                    if matches!(payload.event(), PageLoadEvent::Finished) {
+                        // Hook retained for diagnostics without injecting scripts.
+                    }
+                })
+                .build()?;
+
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if window.label() != "main" {
+                return;
+            }
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                let app = window.app_handle();
+                if let Some(tray) = app.try_state::<TrayState>() {
+                    if tray.is_voice_connected() && !tray.is_quitting() {
+                        api.prevent_close();
+                        let _ = window.hide();
+                    }
+                }
+            }
+        })
+        .run(tauri::generate_context!())
+        .expect("error while running The Fated desktop application");
+}
