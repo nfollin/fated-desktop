@@ -107,7 +107,7 @@ jobs:
           (cd dist-release && sha256sum -c SHA256SUMS.txt)
 
       - name: Attest MSI build provenance
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@v4
         with:
           subject-path: 'dist-release/*.msi'
 
