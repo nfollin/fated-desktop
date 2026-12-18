@@ -28,8 +28,8 @@ jobs:
             os: ubuntu-latest
             build-mode: none
           - language: rust
-            os: windows-latest
-            build-mode: autobuild
+            os: ubuntu-latest
+            build-mode: none
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
