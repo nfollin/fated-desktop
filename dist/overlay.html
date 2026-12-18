@@ -15,6 +15,14 @@
       pointer-events: none;
       font-family: Consolas, "Cascadia Mono", ui-monospace, monospace;
     }
+    .wrap {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+    }
+    .wrap.align-right {
+      align-items: flex-end;
+    }
     .hud {
       display: inline-flex;
       align-items: center;
@@ -61,11 +69,13 @@
   </style>
 </head>
 <body>
-  <div id="hud" class="hud">
-    <span class="dot" aria-hidden="true"></span>
-    <span id="label">NOT CONNECTED</span>
+  <div id="wrap" class="wrap">
+    <div id="hud" class="hud">
+      <span class="dot" aria-hidden="true"></span>
+      <span id="label">NOT CONNECTED</span>
+    </div>
+    <div id="notice" class="notice" hidden></div>
   </div>
-  <div id="notice" class="notice" hidden></div>
   <script src="overlay.js"></script>
 </body>
 </html>

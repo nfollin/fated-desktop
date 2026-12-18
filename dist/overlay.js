@@ -1,50 +1,9 @@
+const wrap = document.getElementById('wrap');
 const hud = document.getElementById('hud');
 const label = document.getElementById('label');
-const notice = document.getElementById('notice');
-const NOTICE_KINDS = ['voice-required', 'storage-countdown', 'storage-voucher', 'info'];
-let noticeTimer = null;
-
-function clearNotice() {
-  if (noticeTimer !== null) {
-    clearTimeout(noticeTimer);
-    noticeTimer = null;
-  }
-  if (!notice) return;
-  notice.hidden = true;
-  notice.textContent = '';
-  for (const k of NOTICE_KINDS) {
-    notice.classList.remove(k);
-  }
-}
-
-function applyNotice(payload) {
-  if (!notice || !payload) {
-    clearNotice();
-    return;
-  }
-  const kind = typeof payload.kind === 'string' ? payload.kind : '';
-  const text = typeof payload.text === 'string' ? payload.text.trim() : '';
-  if (kind === 'clear' || !text) {
-    clearNotice();
-    return;
-  }
-  if (noticeTimer !== null) {
-    clearTimeout(noticeTimer);
-    noticeTimer = null;
-  }
-  for (const k of NOTICE_KINDS) {
-    notice.classList.toggle(k, k === kind);
-  }
-  notice.textContent = text;
-  notice.hidden = false;
-
-  const expiresInMs = typeof payload.expires_in_ms === 'number' && payload.expires_in_ms > 0
-    ? payload.expires_in_ms
-    : 0;
-  if (expiresInMs > 0) {
-    noticeTimer = setTimeout(clearNotice, expiresInMs);
-  }
-}
+const noticeEl = document.getElementById('notice');
+let noticeClearTimer = null;
+let noticeTickTimer = null;
 
 function applyState(s) {
   const connected = Boolean(s && s.connected);
@@ -63,7 +22,61 @@ function applyState(s) {
         : 'NOT TALKING';
 }
 
+function clearNotice() {
+  if (noticeClearTimer) {
+    clearTimeout(noticeClearTimer);
+    noticeClearTimer = null;
+  }
+  if (noticeTickTimer) {
+    clearInterval(noticeTickTimer);
+    noticeTickTimer = null;
+  }
+  if (!noticeEl) return;
+  noticeEl.hidden = true;
+  noticeEl.textContent = '';
+  noticeEl.className = 'notice';
+}
+
+function applyNotice(n) {
+  if (!noticeEl) return;
+  clearNotice();
+  if (!n || n.kind === 'clear' || !n.text) return;
+  noticeEl.className = `notice ${n.kind || 'info'}`;
+  noticeEl.hidden = false;
+
+  const ttl = Number.isFinite(n.expires_in_ms)
+    ? Math.max(0, Math.min(65000, n.expires_in_ms))
+    : 15000;
+
+  const countdownMatch = typeof n.text === 'string'
+    ? n.text.match(/^(.*?\()(\d+)s(\).*)$/)
+    : null;
+  if (countdownMatch && ttl > 1000) {
+    const [, prefix, rawSecs, suffix] = countdownMatch;
+    const deadline = Date.now() + Number(rawSecs) * 1000;
+    const renderTick = () => {
+      const secs = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+      noticeEl.textContent = `${prefix}${secs}s${suffix}`;
+      if (secs === 0 && noticeTickTimer) {
+        clearInterval(noticeTickTimer);
+        noticeTickTimer = null;
+      }
+    };
+    renderTick();
+    noticeTickTimer = setInterval(renderTick, 500);
+  } else {
+    noticeEl.textContent = n.text;
+  }
+
+  if (ttl > 0) {
+    noticeClearTimer = setTimeout(clearNotice, ttl);
+  }
+}
+
 if (window.__TAURI__?.event?.listen) {
   window.__TAURI__.event.listen('voice-overlay-state', ev => applyState(ev?.payload));
   window.__TAURI__.event.listen('voice-overlay-notice', ev => applyNotice(ev?.payload));
+  window.__TAURI__.event.listen('voice-overlay-align', ev => {
+    if (wrap) wrap.classList.toggle('align-right', ev?.payload === 'right');
+  });
 }

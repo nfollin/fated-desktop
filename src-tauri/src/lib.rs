@@ -11,7 +11,10 @@ use serde::{Deserialize, Serialize};
 use tauri::webview::{NewWindowResponse, PageLoadEvent};
 use tauri::{Emitter, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_opener::OpenerExt;
-use tray::{setup_tray, show_main_window, TrayState, VoiceStatePayload};
+use tray::{
+    apply_overlay_prefs, load_overlay_prefs, setup_tray, show_main_window, TrayState,
+    VoiceStatePayload,
+};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -147,11 +150,13 @@ pub fn run() {
             .skip_taskbar(true)
             .resizable(false)
             .focused(false)
-            .inner_size(360.0, 80.0)
+            .inner_size(360.0, 84.0)
             .position(16.0, 38.0)
             .build()
             {
                 let _ = overlay.set_ignore_cursor_events(true);
+                let prefs = load_overlay_prefs(app.handle());
+                apply_overlay_prefs(app.handle(), &prefs);
             }
 
             WebviewWindowBuilder::new(app, "main", WebviewUrl::External(companion_url))
