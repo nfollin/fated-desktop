@@ -17,6 +17,7 @@ let landmarks = [];
 let mapZoom = 3.5;
 let zoomInKey = 'Equal';
 let zoomOutKey = 'Minus';
+let mapTrail = true;
 let currentState = { status: 'unavailable' };
 let trailSpecies = null;
 let trailPoints = [];
@@ -99,7 +100,7 @@ function renderLandmarks(pt, span, scale) {
 function renderTrail() {
   if (!trailLayer) return;
   trailLayer.replaceChildren();
-  if (trailPoints.length < 2) return;
+  if (!mapTrail || trailPoints.length < 2) return;
   const line = svgNode('polyline', {
     points: trailPoints.map(p => `${p.x.toFixed(2)},${p.y.toFixed(2)}`).join(' '),
     fill: 'none',
@@ -214,6 +215,9 @@ function applyMapConfig(cfg) {
   }
   if (typeof cfg.zoomOutKey === 'string' && cfg.zoomOutKey) {
     zoomOutKey = cfg.zoomOutKey;
+  }
+  if (typeof cfg.mapTrail === 'boolean') {
+    mapTrail = cfg.mapTrail;
   }
   renderMap();
 }

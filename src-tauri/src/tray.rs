@@ -72,6 +72,7 @@ pub struct MapOverlayConfigPayload {
     pub map_zoom: f64,
     pub zoom_in_key: String,
     pub zoom_out_key: String,
+    pub map_trail: bool,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, Default, PartialEq, Eq)]
@@ -88,6 +89,7 @@ pub struct OverlayPrefs {
     pub voice_status: bool,
     pub notices: bool,
     pub map: bool,
+    pub map_trail: bool,
     pub corner: String,
     pub map_zoom: f64,
     pub zoom_in_key: String,
@@ -101,6 +103,7 @@ impl Default for OverlayPrefs {
             voice_status: true,
             notices: true,
             map: true,
+            map_trail: true,
             corner: "top-left".to_string(),
             map_zoom: 3.5,
             zoom_in_key: "Equal".to_string(),
@@ -270,6 +273,7 @@ pub fn apply_overlay_prefs(app: &AppHandle, prefs: &OverlayPrefs) {
                 map_zoom: prefs.map_zoom,
                 zoom_in_key: prefs.zoom_in_key.clone(),
                 zoom_out_key: prefs.zoom_out_key.clone(),
+                map_trail: prefs.map_trail,
             },
         );
     }
@@ -725,6 +729,7 @@ mod tests {
         assert!(sanitized.voice_status);
         assert!(sanitized.notices);
         assert!(sanitized.map);
+        assert!(sanitized.map_trail);
         assert_eq!(sanitized.corner, "top-right");
         assert_eq!(sanitized.map_zoom, 3.5);
         assert_eq!(sanitized.zoom_in_key, "Equal");
@@ -735,6 +740,7 @@ mod tests {
             voice_status: true,
             notices: false,
             map: true,
+            map_trail: false,
             corner: "center".into(),
             map_zoom: 999.0,
             zoom_in_key: "Enter".into(),
