@@ -10,16 +10,19 @@ function applyState(s) {
   const deafened = Boolean(s && s.deafened);
   const muted = Boolean(s && s.muted);
   const talking = Boolean(connected && !muted && !deafened && s.speaking);
-  hud.classList.toggle('connected', connected && !talking && !deafened);
+  hud.classList.toggle('connected', connected && !talking && !deafened && !muted);
   hud.classList.toggle('talking', talking);
+  hud.classList.toggle('muted', connected && !deafened && muted);
   hud.classList.toggle('deafened', connected && deafened);
   label.textContent = !connected
     ? 'NOT CONNECTED'
     : deafened
       ? 'DEAFENED'
-      : talking
-        ? 'TALKING'
-        : 'NOT TALKING';
+      : muted
+        ? 'MUTED'
+        : talking
+          ? 'TALKING'
+          : 'NOT TALKING';
 }
 
 function clearNotice() {
