@@ -4,6 +4,9 @@ fn main() {
             "set_ptt_config",
             "set_voice_state",
             "set_overlay_notice",
+            "get_overlay_prefs",
+            "set_overlay_prefs",
+            "set_overlay_map_state",
             "get_desktop_info",
         ]),
     );

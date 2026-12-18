@@ -2,7 +2,9 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
+
+use crate::tray::TrayState;
 
 pub const TARGET_GAME_PROCESS: &str = "TheIsleClient-Win64-Shipping.exe";
 pub const POLL_INTERVAL: Duration = Duration::from_millis(10);
@@ -88,6 +90,8 @@ pub fn key_to_vk(key: &str) -> Option<u16> {
         "Equal" => Some(0xBB),
         "Comma" => Some(0xBC),
         "Minus" => Some(0xBD),
+        "NumpadAdd" => Some(0x6B),
+        "NumpadSubtract" => Some(0x6D),
         "Period" => Some(0xBE),
         "Slash" => Some(0xBF),
         "Backquote" => Some(0xC0),
@@ -219,12 +223,104 @@ impl PttState {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ZoomDirection {
+    In,
+    Out,
+}
+
+#[derive(Debug, Default)]
+pub struct MapZoomState {
+    active: bool,
+    zoom_in: Option<PttCombo>,
+    zoom_out: Option<PttCombo>,
+    in_down: bool,
+    out_down: bool,
+    awaiting_release: bool,
+}
+
+impl MapZoomState {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.active && (self.zoom_in.is_some() || self.zoom_out.is_some())
+    }
+
+    pub fn current_combos(&self) -> (Option<PttCombo>, Option<PttCombo>) {
+        if self.active {
+            (self.zoom_in.clone(), self.zoom_out.clone())
+        } else {
+            (None, None)
+        }
+    }
+
+    pub fn configure_zoom(&mut self, active: bool, zoom_in_key: &str, zoom_out_key: &str) {
+        let next_in = parse_ptt_combo(zoom_in_key);
+        let next_out = parse_ptt_combo(zoom_out_key);
+        let next_active = active && (next_in.is_some() || next_out.is_some());
+        if !next_active {
+            self.active = false;
+            self.zoom_in = next_in;
+            self.zoom_out = next_out;
+            self.in_down = false;
+            self.out_down = false;
+            self.awaiting_release = false;
+            return;
+        }
+        let changed = !self.active || self.zoom_in != next_in || self.zoom_out != next_out;
+        if changed {
+            self.awaiting_release = true;
+            self.in_down = false;
+            self.out_down = false;
+        }
+        self.active = true;
+        self.zoom_in = next_in;
+        self.zoom_out = next_out;
+    }
+
+    pub fn poll_zoom(
+        &mut self,
+        in_down: bool,
+        out_down: bool,
+        game_focused: bool,
+    ) -> Option<ZoomDirection> {
+        if !self.is_active() {
+            self.in_down = false;
+            self.out_down = false;
+            return None;
+        }
+        if self.awaiting_release {
+            if !in_down && !out_down {
+                self.awaiting_release = false;
+            }
+            return None;
+        }
+        let prev_in = self.in_down;
+        let prev_out = self.out_down;
+        self.in_down = in_down;
+        self.out_down = out_down;
+        if !game_focused {
+            return None;
+        }
+        if in_down && !prev_in {
+            return Some(ZoomDirection::In);
+        }
+        if out_down && !prev_out {
+            return Some(ZoomDirection::Out);
+        }
+        None
+    }
+}
+
 pub struct PttController {
     inner: Arc<(Mutex<PttShared>, Condvar)>,
 }
 
 struct PttShared {
     state: PttState,
+    zoom: MapZoomState,
     stopped: bool,
 }
 
@@ -233,6 +329,7 @@ impl PttController {
         let inner = Arc::new((
             Mutex::new(PttShared {
                 state: PttState::new(),
+                zoom: MapZoomState::new(),
                 stopped: false,
             }),
             Condvar::new(),
@@ -271,6 +368,14 @@ impl PttController {
         );
     }
 
+    pub fn configure_zoom(&self, active: bool, zoom_in_key: &str, zoom_out_key: &str) {
+        let (lock, cvar) = &*self.inner;
+        if let Ok(mut shared) = lock.lock() {
+            shared.zoom.configure_zoom(active, zoom_in_key, zoom_out_key);
+            cvar.notify_all();
+        }
+    }
+
     pub fn stop(&self) {
         let (lock, cvar) = &*self.inner;
         if let Ok(mut shared) = lock.lock() {
@@ -291,32 +396,70 @@ fn emit_transition(app: &AppHandle, transition: PttTransition) {
     let _ = app.emit("desktop-ptt", PttEventPayload { pressed });
 }
 
+fn is_combo_down(combo: &PttCombo, allow_numpad_alias: bool) -> bool {
+    let mods_down = combo.modifiers.iter().all(|&m| is_vk_down(m));
+    if !mods_down {
+        return false;
+    }
+    if is_vk_down(combo.key_vk) {
+        return true;
+    }
+    if allow_numpad_alias && combo.modifiers.is_empty() {
+        if combo.key_vk == 0xBB && is_vk_down(0x6B) {
+            return true;
+        }
+        if combo.key_vk == 0xBD && is_vk_down(0x6D) {
+            return true;
+        }
+    }
+    false
+}
+
 fn watcher_loop(app: AppHandle, inner: Arc<(Mutex<PttShared>, Condvar)>) {
     let (lock, cvar) = &*inner;
     let mut guard = lock.lock().expect("PTT state mutex poisoned");
 
     while !guard.stopped {
-        let Some(combo) = guard.state.current_combo() else {
+        let ptt_combo = guard.state.current_combo();
+        let game_only = guard.state.game_only();
+        let (zoom_in, zoom_out) = guard.zoom.current_combos();
+        if ptt_combo.is_none() && zoom_in.is_none() && zoom_out.is_none() {
             guard = cvar.wait(guard).expect("PTT state mutex poisoned");
             continue;
-        };
-        let game_only = guard.state.game_only();
+        }
         drop(guard);
 
-        // Read async key state and optional foreground window strictly while armed.
-        let key_down = is_vk_down(combo.key_vk) && combo.modifiers.iter().all(|&m| is_vk_down(m));
-        let game_focused = if game_only {
+        let key_down = ptt_combo
+            .as_ref()
+            .is_some_and(|c| is_combo_down(c, false));
+        let in_down = zoom_in.as_ref().is_some_and(|c| {
+            let alias = zoom_out.as_ref().is_none_or(|o| o.key_vk != 0x6B);
+            is_combo_down(c, alias)
+        });
+        let out_down = zoom_out.as_ref().is_some_and(|c| {
+            let alias = zoom_in.as_ref().is_none_or(|i| i.key_vk != 0x6D);
+            is_combo_down(c, alias)
+        });
+
+        let need_focus = (ptt_combo.is_some() && game_only) || in_down || out_down;
+        let game_focused = if need_focus {
             is_the_isle_foreground()
         } else {
-            true
+            false
         };
+        let ptt_game_ok = if game_only { game_focused } else { true };
 
         guard = lock.lock().expect("PTT state mutex poisoned");
         if guard.stopped {
             break;
         }
-        let transition = if guard.state.current_combo().as_ref() == Some(&combo) {
-            guard.state.poll(key_down, game_focused)
+        let transition = if ptt_combo.is_some() && guard.state.current_combo() == ptt_combo {
+            guard.state.poll(key_down, ptt_game_ok)
+        } else {
+            None
+        };
+        let zoom_dir = if guard.zoom.current_combos() == (zoom_in, zoom_out) {
+            guard.zoom.poll_zoom(in_down, out_down, game_focused)
         } else {
             None
         };
@@ -325,14 +468,26 @@ fn watcher_loop(app: AppHandle, inner: Arc<(Mutex<PttShared>, Condvar)>) {
         if let Some(t) = transition {
             emit_transition(&app, t);
         }
+        if let Some(dir) = zoom_dir {
+            if let Some(tray) = app.try_state::<TrayState>() {
+                tray.step_map_zoom(&app, matches!(dir, ZoomDirection::In));
+            }
+        }
 
         guard = lock.lock().expect("PTT state mutex poisoned");
         if guard.stopped {
             break;
         }
-        if guard.state.is_armed() {
+        let ptt_armed = guard.state.is_armed();
+        let zoom_active = guard.zoom.is_active();
+        if ptt_armed || zoom_active {
+            let interval = if ptt_armed {
+                POLL_INTERVAL
+            } else {
+                Duration::from_millis(25)
+            };
             let (next_guard, _) = cvar
-                .wait_timeout(guard, POLL_INTERVAL)
+                .wait_timeout(guard, interval)
                 .expect("PTT state mutex poisoned");
             guard = next_guard;
         }
@@ -517,5 +672,37 @@ mod tests {
         assert!(is_target_process_path("theisleclient-win64-shipping.exe"));
         assert!(!is_target_process_path(r"C:\Windows\notepad.exe"));
         assert!(!is_target_process_path(""));
+    }
+
+    #[test]
+    fn map_zoom_state_triggers_on_rising_edge_in_game_only() {
+        assert_eq!(key_to_vk("NumpadAdd"), Some(0x6B));
+        assert_eq!(key_to_vk("NumpadSubtract"), Some(0x6D));
+
+        let mut zoom = MapZoomState::new();
+        zoom.configure_zoom(true, "Equal", "Minus");
+        assert!(zoom.is_active());
+
+        // Held during config must release first.
+        assert_eq!(zoom.poll_zoom(true, false, true), None);
+        assert_eq!(zoom.poll_zoom(false, false, true), None);
+
+        // Key pressed while not focused in The Isle does nothing.
+        assert_eq!(zoom.poll_zoom(true, false, false), None);
+        assert_eq!(zoom.poll_zoom(false, false, false), None);
+
+        // Rising edge in game zooms in once; holding does not repeat.
+        assert_eq!(zoom.poll_zoom(true, false, true), Some(ZoomDirection::In));
+        assert_eq!(zoom.poll_zoom(true, false, true), None);
+        assert_eq!(zoom.poll_zoom(false, false, true), None);
+
+        // Out key zooms out once on rising edge.
+        assert_eq!(zoom.poll_zoom(false, true, true), Some(ZoomDirection::Out));
+        assert_eq!(zoom.poll_zoom(false, true, true), None);
+
+        // Deactivating clears state.
+        zoom.configure_zoom(false, "Equal", "Minus");
+        assert!(!zoom.is_active());
+        assert_eq!(zoom.poll_zoom(true, false, true), None);
     }
 }

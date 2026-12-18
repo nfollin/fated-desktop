@@ -3,6 +3,6 @@
   "identifier": "overlay-local",
   "description": "Allow only the local click-through voice overlay window to receive Tauri events.",
   "local": true,
-  "windows": ["overlay"],
+  "windows": ["overlay", "map-overlay"],
   "permissions": ["core:event:default"]
 }

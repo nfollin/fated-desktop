@@ -12,8 +12,8 @@ use tauri::webview::{NewWindowResponse, PageLoadEvent};
 use tauri::{Emitter, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_opener::OpenerExt;
 use tray::{
-    apply_overlay_prefs, load_overlay_prefs, setup_tray, show_main_window, TrayState,
-    VoiceStatePayload,
+    apply_overlay_prefs, load_overlay_prefs, setup_tray, show_main_window, OverlayMapStatePayload,
+    OverlayPrefs, TrayState, VoiceStatePayload,
 };
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -31,6 +31,43 @@ pub struct DesktopInfo {
     pub version: String,
     pub platform: &'static str,
     pub ptt_keys: &'static [&'static str],
+}
+
+fn sanitize_map_state(raw: OverlayMapStatePayload) -> OverlayMapStatePayload {
+    if raw.status != "in_game" {
+        return OverlayMapStatePayload::default();
+    }
+    let (Some(lat), Some(lon)) = (raw.lat, raw.lon) else {
+        return OverlayMapStatePayload::default();
+    };
+    if !lat.is_finite()
+        || !lon.is_finite()
+        || !(-550_000.0..=550_000.0).contains(&lat)
+        || !(-600_000.0..=600_000.0).contains(&lon)
+    {
+        return OverlayMapStatePayload::default();
+    }
+    let norm_deg = |v: Option<f64>| {
+        v.filter(|d| d.is_finite() && (-3600.0..=3600.0).contains(d))
+            .map(|d| d.rem_euclid(360.0))
+    };
+    let species = raw
+        .species
+        .map(|s| sanitize_overlay_notice_text(&s))
+        .filter(|s| !s.is_empty() && s.chars().count() <= 40);
+    let growth = raw
+        .growth
+        .filter(|g| g.is_finite() && (0.0..=1.0).contains(g));
+
+    OverlayMapStatePayload {
+        status: "in_game".to_string(),
+        lat: Some(lat),
+        lon: Some(lon),
+        heading_deg: norm_deg(raw.heading_deg),
+        actor_heading_deg: norm_deg(raw.actor_heading_deg),
+        species,
+        growth,
+    }
 }
 
 #[tauri::command]
@@ -99,6 +136,49 @@ fn set_overlay_notice(
 }
 
 #[tauri::command]
+fn get_overlay_prefs(
+    webview: tauri::Webview,
+    tray: tauri::State<'_, TrayState>,
+) -> Result<OverlayPrefs, String> {
+    let url = webview.url().map_err(|err| err.to_string())?;
+    if !is_companion_origin(&url) {
+        return Err("forbidden_origin".to_string());
+    }
+    Ok(tray.current_prefs())
+}
+
+#[tauri::command]
+fn set_overlay_prefs(
+    app: tauri::AppHandle,
+    webview: tauri::Webview,
+    tray: tauri::State<'_, TrayState>,
+    prefs: OverlayPrefs,
+) -> Result<OverlayPrefs, String> {
+    let url = webview.url().map_err(|err| err.to_string())?;
+    if !is_companion_origin(&url) {
+        return Err("forbidden_origin".to_string());
+    }
+    Ok(tray.set_prefs(&app, prefs, false))
+}
+
+#[tauri::command]
+fn set_overlay_map_state(
+    app: tauri::AppHandle,
+    webview: tauri::Webview,
+    tray: tauri::State<'_, TrayState>,
+    state: OverlayMapStatePayload,
+) -> Result<(), String> {
+    let url = webview.url().map_err(|err| err.to_string())?;
+    if !is_companion_origin(&url) {
+        return Err("forbidden_origin".to_string());
+    }
+    let clean = sanitize_map_state(state);
+    tray.set_map_state(&clean);
+    let _ = app.emit_to("map-overlay", "map-overlay-state", &clean);
+    Ok(())
+}
+
+#[tauri::command]
 fn get_desktop_info(webview: tauri::Webview) -> Result<DesktopInfo, String> {
     let url = webview.url().map_err(|err| err.to_string())?;
     if !is_companion_origin(&url) {
@@ -125,6 +205,9 @@ pub fn run() {
             set_ptt_config,
             set_voice_state,
             set_overlay_notice,
+            get_overlay_prefs,
+            set_overlay_prefs,
+            set_overlay_map_state,
             get_desktop_info
         ])
         .setup(|app| {
@@ -158,12 +241,55 @@ pub fn run() {
             .inner_size(360.0, 84.0)
             .position(16.0, 38.0)
             .additional_browser_args(BROWSER_ARGS)
+            .on_page_load(|webview, payload| {
+                if matches!(payload.event(), PageLoadEvent::Finished) {
+                    let app = webview.app_handle();
+                    if let Some(tray) = app.try_state::<TrayState>() {
+                        let prefs = tray.current_prefs();
+                        apply_overlay_prefs(app, &prefs);
+                        let _ = app.emit_to("overlay", "voice-overlay-state", &tray.current_voice_state());
+                    }
+                }
+            })
             .build()
             {
                 let _ = overlay.set_ignore_cursor_events(true);
-                let prefs = load_overlay_prefs(app.handle());
-                apply_overlay_prefs(app.handle(), &prefs);
             }
+
+            if let Ok(map_overlay) = WebviewWindowBuilder::new(
+                app,
+                "map-overlay",
+                WebviewUrl::App("map-overlay.html".into()),
+            )
+            .title("The Fated Map Overlay")
+            .decorations(false)
+            .transparent(true)
+            .shadow(false)
+            .background_color(tauri::window::Color(0, 0, 0, 0))
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .resizable(false)
+            .focused(false)
+            .inner_size(248.0, 276.0)
+            .position(1016.0, 38.0)
+            .additional_browser_args(BROWSER_ARGS)
+            .on_page_load(|webview, payload| {
+                if matches!(payload.event(), PageLoadEvent::Finished) {
+                    let app = webview.app_handle();
+                    if let Some(tray) = app.try_state::<TrayState>() {
+                        let prefs = tray.current_prefs();
+                        apply_overlay_prefs(app, &prefs);
+                        let _ = app.emit_to("map-overlay", "map-overlay-state", &tray.current_map_state());
+                    }
+                }
+            })
+            .build()
+            {
+                let _ = map_overlay.set_ignore_cursor_events(true);
+            }
+
+            let initial_prefs = load_overlay_prefs(app.handle());
+            apply_overlay_prefs(app.handle(), &initial_prefs);
 
             WebviewWindowBuilder::new(app, "main", WebviewUrl::External(companion_url))
                 .title("The Fated")
@@ -207,7 +333,8 @@ pub fn run() {
                 .on_page_load(|webview, payload| {
                     if matches!(payload.event(), PageLoadEvent::Started) {
                         let url = payload.url();
-                        let on_voice = is_companion_origin(url) && url.path() == "/voice";
+                        let in_companion = is_companion_origin(url);
+                        let on_voice = in_companion && url.path() == "/voice";
                         let top_on_voice = webview
                             .url()
                             .is_ok_and(|u| is_companion_origin(&u) && u.path() == "/voice");
@@ -224,6 +351,12 @@ pub fn run() {
                                 "voice-overlay-state",
                                 &VoiceStatePayload::default(),
                             );
+                        }
+                        if !in_companion {
+                            let app = webview.app_handle();
+                            if let Some(tray) = app.try_state::<TrayState>() {
+                                tray.set_map_state(&OverlayMapStatePayload::default());
+                            }
                             let _ = app.emit_to(
                                 "overlay",
                                 "voice-overlay-notice",
@@ -232,6 +365,11 @@ pub fn run() {
                                     text: String::new(),
                                     expires_in_ms: Some(0),
                                 },
+                            );
+                            let _ = app.emit_to(
+                                "map-overlay",
+                                "map-overlay-state",
+                                &OverlayMapStatePayload::default(),
                             );
                         }
                     }
@@ -256,4 +394,38 @@ pub fn run() {
         })
         .run(tauri::generate_context!())
         .expect("error while running The Fated desktop application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitizes_map_state_and_fails_closed() {
+        let valid = sanitize_map_state(OverlayMapStatePayload {
+            status: "in_game".into(),
+            lat: Some(12000.0),
+            lon: Some(-45000.0),
+            heading_deg: Some(-90.0),
+            actor_heading_deg: Some(405.0),
+            species: Some("Omniraptor\u{202E}".into()),
+            growth: Some(0.65),
+        });
+        assert_eq!(valid.status, "in_game");
+        assert_eq!(valid.lat, Some(12000.0));
+        assert_eq!(valid.lon, Some(-45000.0));
+        assert_eq!(valid.heading_deg, Some(270.0));
+        assert_eq!(valid.actor_heading_deg, Some(45.0));
+        assert_eq!(valid.species.as_deref(), Some("Omniraptor"));
+        assert_eq!(valid.growth, Some(0.65));
+
+        let out_of_bounds = sanitize_map_state(OverlayMapStatePayload {
+            status: "in_game".into(),
+            lat: Some(900_000.0),
+            lon: Some(0.0),
+            ..Default::default()
+        });
+        assert_eq!(out_of_bounds.status, "unavailable");
+        assert_eq!(out_of_bounds.lat, None);
+    }
 }

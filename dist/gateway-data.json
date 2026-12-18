@@ -1,0 +1,222 @@
+{
+  "source": "https://www.asura-evrima.com/map/evrima",
+  "referencePatch": "0.22.157",
+  "landmarks": [
+    {
+      "id": "dome",
+      "name": "Central Dome",
+      "category": "structure",
+      "lat": 104000,
+      "lon": -43000,
+      "description": "A central meeting point west of the delta. Agree on a side of the dome before setting out.",
+      "z": 40020
+    },
+    {
+      "id": "highland-lake",
+      "name": "Highland Lake (South)",
+      "category": "water",
+      "lat": -92000,
+      "lon": -65000,
+      "description": "The southern of the two highland lakes. Specify the southern lake so friends coming from Highland Bridge know which one to look for.",
+      "z": 42934
+    },
+    {
+      "id": "north-lake",
+      "name": "North Lake",
+      "category": "water",
+      "lat": -374000,
+      "lon": 324000,
+      "description": "The lake beside North Plains in the northeast. Check which shore your group means.",
+      "z": 38619
+    },
+    {
+      "id": "water-access",
+      "name": "Water Access",
+      "category": "region",
+      "lat": -214000,
+      "lon": 87000,
+      "description": "South of Dam Lake and east of Highland Bridge. Use the lake or the bridge to narrow down a meeting place.",
+      "z": 31544
+    },
+    {
+      "id": "south-plains",
+      "name": "South Plains",
+      "category": "region",
+      "lat": 185000,
+      "lon": -182000,
+      "description": "Open ground south of Gorge River and north of the lagoon. Agree on a specific feature along the edge.",
+      "z": 27489
+    },
+    {
+      "id": "pit",
+      "name": "The Pit",
+      "category": "region",
+      "lat": 307000,
+      "lon": -366000,
+      "description": "A southwestern landmark. Pick a meeting point on the rim before anyone heads down.",
+      "z": 21327
+    },
+    {
+      "id": "west-rail",
+      "name": "West Rail",
+      "category": "region",
+      "lat": -4000,
+      "lon": -238000,
+      "description": "A western landmark east of West Pond. Its northern approach leads toward Twin Bridges.",
+      "z": 35365
+    },
+    {
+      "id": "west-pond",
+      "name": "West Pond",
+      "category": "water",
+      "lat": 11000,
+      "lon": -279000,
+      "description": "The pond west of West Rail. Use this name to distinguish it from Landslide Lake farther north.",
+      "z": 28486
+    },
+    {
+      "id": "port",
+      "name": "Port",
+      "category": "structure",
+      "lat": -280000,
+      "lon": 498000,
+      "description": "Oceanport on the northeast coast. The port tunnel is farther east.",
+      "z": 21814
+    },
+    {
+      "id": "delta",
+      "name": "Delta",
+      "category": "region",
+      "lat": 177000,
+      "lon": 33000,
+      "description": "A broad region between the dome and the swamps. The pipes are a more precise nearby meeting point.",
+      "z": 28026
+    },
+    {
+      "id": "swamps",
+      "name": "Swamps",
+      "category": "region",
+      "lat": 302000,
+      "lon": 51000,
+      "description": "Wetlands in the south. Choose the eastern or western side before heading out.",
+      "z": 20398
+    },
+    {
+      "id": "north-plains",
+      "name": "North Plains",
+      "category": "region",
+      "lat": -345000,
+      "lon": 354000,
+      "description": "Northeastern plains near North Lake. Avoid confusing these with South Plains across the island.",
+      "z": 40327
+    },
+    {
+      "id": "volcano",
+      "name": "Extinct Volcano",
+      "category": "region",
+      "lat": -268000,
+      "lon": 250000,
+      "description": "A northern landmark between Dam Lake and the eastern jungle. Specify a side when meeting here.",
+      "z": 58555
+    },
+    {
+      "id": "east-lake",
+      "name": "East Lake",
+      "category": "water",
+      "lat": -130000,
+      "lon": 460000,
+      "description": "A lake inland from the east coast, well south of the port.",
+      "z": 25986
+    },
+    {
+      "id": "dam-lake",
+      "name": "Dam Lake",
+      "category": "water",
+      "lat": -267000,
+      "lon": 72000,
+      "description": "The lake north of Water Access. The dam is on the northern side.",
+      "z": 26187
+    },
+    {
+      "id": "highland-bridge",
+      "name": "Highland Bridge",
+      "category": "structure",
+      "lat": -199000,
+      "lon": 10000,
+      "description": "West of Water Access. Decide which end of the crossing everyone should approach.",
+      "z": 45948
+    },
+    {
+      "id": "twin-bridges",
+      "name": "Twin Bridges",
+      "category": "structure",
+      "lat": -118000,
+      "lon": -229000,
+      "description": "A pair of crossings north of West Rail. Choose the same bridge and bank.",
+      "z": 31573
+    },
+    {
+      "id": "dam",
+      "name": "Dam",
+      "category": "structure",
+      "lat": -294000,
+      "lon": 64000,
+      "description": "North of Dam Lake. Distinguish the structure from the wider lake area when arranging a meetup.",
+      "z": 19558
+    },
+    {
+      "id": "pipes",
+      "name": "Pipes",
+      "category": "structure",
+      "lat": 191000,
+      "lon": 47000,
+      "description": "A landmark just southeast of the delta marker, north of the swamps.",
+      "z": 20650
+    },
+    {
+      "id": "estuary-weir",
+      "name": "Estuary Weir",
+      "category": "structure",
+      "lat": 144000,
+      "lon": 243000,
+      "description": "A fixed landmark near Delta Bay. Choose a bank before travelling.",
+      "z": 19257
+    },
+    {
+      "id": "central-jungle",
+      "name": "Central Jungle",
+      "category": "region",
+      "lat": -96000,
+      "lon": 125000,
+      "description": "The forest southeast of Water Access. For a precise meeting point, choose a nearby lake or crossing.",
+      "z": 29353
+    },
+    {
+      "id": "gorge-river",
+      "name": "Gorge River",
+      "category": "water",
+      "lat": 135000,
+      "lon": -198000,
+      "description": "The river north of South Plains. Name the bank when meeting here.",
+      "z": 25581
+    },
+    {
+      "id": "mudflats",
+      "name": "Mudflats",
+      "category": "region",
+      "lat": 109000,
+      "lon": -322000,
+      "description": "West of Gorge River and south of West Pond. The terrain drawing is approximate.",
+      "z": 19632
+    },
+    {
+      "id": "lagoon",
+      "name": "Lagoon",
+      "category": "water",
+      "lat": 237000,
+      "lon": -204000,
+      "description": "A saltwater landmark southwest of South Plains. A water marker does not guarantee drinking water.",
+      "z": 19488
+    }
+  ]
+}

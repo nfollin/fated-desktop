@@ -4,6 +4,7 @@ const label = document.getElementById('label');
 const noticeEl = document.getElementById('notice');
 let noticeClearTimer = null;
 let noticeTickTimer = null;
+let noticesEnabled = true;
 
 function applyState(s) {
   const connected = Boolean(s && s.connected);
@@ -43,7 +44,7 @@ function clearNotice() {
 function applyNotice(n) {
   if (!noticeEl) return;
   clearNotice();
-  if (!n || n.kind === 'clear' || !n.text) return;
+  if (!noticesEnabled || !n || n.kind === 'clear' || !n.text) return;
   noticeEl.className = `notice ${n.kind || 'info'}`;
   noticeEl.hidden = false;
 
@@ -76,10 +77,22 @@ function applyNotice(n) {
   }
 }
 
+function applyConfig(cfg) {
+  if (!cfg || typeof cfg !== 'object') return;
+  const voiceStatus = cfg.voiceStatus !== false;
+  noticesEnabled = cfg.notices !== false;
+  if (hud) hud.hidden = !voiceStatus;
+  if (!noticesEnabled) clearNotice();
+  if (wrap && typeof cfg.align === 'string') {
+    wrap.classList.toggle('align-right', cfg.align === 'right');
+  }
+}
+
 if (window.__TAURI__?.event?.listen) {
   window.__TAURI__.event.listen('voice-overlay-state', ev => applyState(ev?.payload));
   window.__TAURI__.event.listen('voice-overlay-notice', ev => applyNotice(ev?.payload));
   window.__TAURI__.event.listen('voice-overlay-align', ev => {
     if (wrap) wrap.classList.toggle('align-right', ev?.payload === 'right');
   });
+  window.__TAURI__.event.listen('voice-overlay-config', ev => applyConfig(ev?.payload));
 }

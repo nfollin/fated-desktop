@@ -14,6 +14,9 @@
     "allow-set-ptt-config",
     "allow-set-voice-state",
     "allow-set-overlay-notice",
+    "allow-get-overlay-prefs",
+    "allow-set-overlay-prefs",
+    "allow-set-overlay-map-state",
     "allow-get-desktop-info"
   ]
 }

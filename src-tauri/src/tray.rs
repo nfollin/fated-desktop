@@ -9,6 +9,7 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, Tray
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition};
 
 pub const TRAY_ID: &str = "the-fated-tray";
+pub const MAP_ZOOM_STEPS: &[f64] = &[1.5, 2.25, 3.5, 5.0, 7.5, 11.0];
 
 #[derive(Debug, Clone, Deserialize, Serialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -20,25 +21,134 @@ pub struct VoiceStatePayload {
     pub speaking: bool,
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct OverlayMapStatePayload {
+    pub status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lat: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lon: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub heading_deg: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub actor_heading_deg: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub species: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub growth: Option<f64>,
+}
+
+impl Default for OverlayMapStatePayload {
+    fn default() -> Self {
+        Self {
+            status: "unavailable".to_string(),
+            lat: None,
+            lon: None,
+            heading_deg: None,
+            actor_heading_deg: None,
+            species: None,
+            growth: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct TrayCommandPayload {
     pub command: &'static str,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(default)]
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceOverlayConfigPayload {
+    pub voice_status: bool,
+    pub notices: bool,
+    pub align: &'static str,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MapOverlayConfigPayload {
+    pub map_zoom: f64,
+    pub zoom_in_key: String,
+    pub zoom_out_key: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
 pub struct OverlayPrefs {
     pub visible: bool,
+    pub voice_status: bool,
+    pub notices: bool,
+    pub map: bool,
     pub corner: String,
+    pub map_zoom: f64,
+    pub zoom_in_key: String,
+    pub zoom_out_key: String,
 }
 
 impl Default for OverlayPrefs {
     fn default() -> Self {
         Self {
             visible: true,
+            voice_status: true,
+            notices: true,
+            map: true,
             corner: "top-left".to_string(),
+            map_zoom: 3.5,
+            zoom_in_key: "Equal".to_string(),
+            zoom_out_key: "Minus".to_string(),
         }
     }
+}
+
+impl OverlayPrefs {
+    pub fn sanitized(mut self) -> Self {
+        if !matches!(
+            self.corner.as_str(),
+            "top-left" | "top-right" | "bottom-left" | "bottom-right"
+        ) {
+            self.corner = "top-left".to_string();
+        }
+        if !self.map_zoom.is_finite() {
+            self.map_zoom = 3.5;
+        } else {
+            self.map_zoom = (self.map_zoom.clamp(1.5, 12.0) * 100.0).round() / 100.0;
+        }
+        if crate::ptt::parse_ptt_combo(&self.zoom_in_key).is_none() {
+            self.zoom_in_key = "Equal".to_string();
+        }
+        if crate::ptt::parse_ptt_combo(&self.zoom_out_key).is_none() {
+            self.zoom_out_key = "Minus".to_string();
+        }
+        if self.zoom_in_key == self.zoom_out_key {
+            self.zoom_out_key = if self.zoom_in_key == "Minus" {
+                "Equal".to_string()
+            } else {
+                "Minus".to_string()
+            };
+        }
+        self
+    }
+}
+
+pub fn step_zoom_value(current: f64, zoom_in: bool) -> f64 {
+    let cur = if current.is_finite() { current } else { 3.5 };
+    let mut best_idx = 0usize;
+    let mut best_dist = f64::INFINITY;
+    for (i, &step) in MAP_ZOOM_STEPS.iter().enumerate() {
+        let d = (step - cur).abs();
+        if d < best_dist {
+            best_dist = d;
+            best_idx = i;
+        }
+    }
+    let next_idx = if zoom_in {
+        (best_idx + 1).min(MAP_ZOOM_STEPS.len() - 1)
+    } else {
+        best_idx.saturating_sub(1)
+    };
+    MAP_ZOOM_STEPS[next_idx]
 }
 
 fn prefs_path(app: &AppHandle) -> Option<PathBuf> {
@@ -55,15 +165,7 @@ pub fn load_overlay_prefs(app: &AppHandle) -> OverlayPrefs {
     fs::read_to_string(path)
         .ok()
         .and_then(|s| serde_json::from_str::<OverlayPrefs>(&s).ok())
-        .map(|mut p| {
-            if !matches!(
-                p.corner.as_str(),
-                "top-left" | "top-right" | "bottom-left" | "bottom-right"
-            ) {
-                p.corner = "top-left".to_string();
-            }
-            p
-        })
+        .map(OverlayPrefs::sanitized)
         .unwrap_or_default()
 }
 
@@ -79,56 +181,120 @@ fn save_overlay_prefs(app: &AppHandle, prefs: &OverlayPrefs) {
 }
 
 pub fn apply_overlay_prefs(app: &AppHandle, prefs: &OverlayPrefs) {
-    let Some(overlay) = app.get_webview_window("overlay") else {
-        return;
-    };
-    if prefs.visible {
-        let _ = overlay.show();
-    } else {
-        let _ = overlay.hide();
-    }
-    let scale = overlay.scale_factor().unwrap_or(1.0);
-    let margin = (16.0 * scale).round() as i32;
-    let top_margin = (38.0 * scale).round() as i32;
-    let size = overlay
-        .outer_size()
-        .unwrap_or(tauri::PhysicalSize::new((360.0 * scale) as u32, (84.0 * scale) as u32));
-    if let Ok(Some(monitor)) = overlay.current_monitor().or_else(|_| overlay.primary_monitor()) {
-        let area = monitor.work_area();
-        let right_x = area.position.x + area.size.width as i32 - size.width as i32 - margin;
-        let left_x = area.position.x + margin;
-        let top_y = area.position.y + top_margin;
-        let bottom_y = area.position.y + area.size.height as i32 - size.height as i32 - margin;
-        let (x, y) = match prefs.corner.as_str() {
-            "top-right" => (right_x, top_y),
-            "bottom-left" => (left_x, bottom_y),
-            "bottom-right" => (right_x, bottom_y),
-            _ => (left_x, top_y),
-        };
-        let _ = overlay.set_position(PhysicalPosition::new(x, y));
-    }
+    let voice_visible = prefs.visible && (prefs.voice_status || prefs.notices);
+    let map_visible = prefs.visible && prefs.map;
     let align = if prefs.corner.ends_with("right") {
         "right"
     } else {
         "left"
     };
-    let _ = app.emit_to("overlay", "voice-overlay-align", align);
+
+    let mut voice_height_px = 0i32;
+    if let Some(overlay) = app.get_webview_window("overlay") {
+        if voice_visible {
+            let _ = overlay.show();
+        } else {
+            let _ = overlay.hide();
+        }
+        let scale = overlay.scale_factor().unwrap_or(1.0);
+        let margin = (16.0 * scale).round() as i32;
+        let top_margin = (38.0 * scale).round() as i32;
+        let size = overlay
+            .outer_size()
+            .unwrap_or(tauri::PhysicalSize::new((360.0 * scale) as u32, (84.0 * scale) as u32));
+        voice_height_px = size.height as i32;
+        if let Ok(Some(monitor)) = overlay.current_monitor().or_else(|_| overlay.primary_monitor()) {
+            let area = monitor.work_area();
+            let right_x = area.position.x + area.size.width as i32 - size.width as i32 - margin;
+            let left_x = area.position.x + margin;
+            let top_y = area.position.y + top_margin;
+            let bottom_y = area.position.y + area.size.height as i32 - size.height as i32 - margin;
+            let (x, y) = match prefs.corner.as_str() {
+                "top-right" => (right_x, top_y),
+                "bottom-left" => (left_x, bottom_y),
+                "bottom-right" => (right_x, bottom_y),
+                _ => (left_x, top_y),
+            };
+            let _ = overlay.set_position(PhysicalPosition::new(x, y));
+        }
+        let _ = app.emit_to("overlay", "voice-overlay-align", align);
+        let _ = app.emit_to(
+            "overlay",
+            "voice-overlay-config",
+            VoiceOverlayConfigPayload {
+                voice_status: prefs.voice_status,
+                notices: prefs.notices,
+                align,
+            },
+        );
+    }
+
+    if let Some(map_overlay) = app.get_webview_window("map-overlay") {
+        if map_visible {
+            let _ = map_overlay.show();
+        } else {
+            let _ = map_overlay.hide();
+        }
+        let scale = map_overlay.scale_factor().unwrap_or(1.0);
+        let margin = (16.0 * scale).round() as i32;
+        let top_margin = (38.0 * scale).round() as i32;
+        let gap = (8.0 * scale).round() as i32;
+        let map_size = map_overlay
+            .outer_size()
+            .unwrap_or(tauri::PhysicalSize::new((248.0 * scale) as u32, (276.0 * scale) as u32));
+        if let Ok(Some(monitor)) = map_overlay
+            .current_monitor()
+            .or_else(|_| map_overlay.primary_monitor())
+        {
+            let area = monitor.work_area();
+            let right_x = area.position.x + area.size.width as i32 - map_size.width as i32 - margin;
+            let extra_top = if voice_visible && prefs.corner == "top-right" {
+                voice_height_px + gap
+            } else {
+                0
+            };
+            let top_y = area.position.y + top_margin + extra_top;
+            let _ = map_overlay.set_position(PhysicalPosition::new(right_x, top_y));
+        }
+        let _ = app.emit_to(
+            "map-overlay",
+            "map-overlay-config",
+            MapOverlayConfigPayload {
+                map_zoom: prefs.map_zoom,
+                zoom_in_key: prefs.zoom_in_key.clone(),
+                zoom_out_key: prefs.zoom_out_key.clone(),
+            },
+        );
+    }
+
+    if let Some(ptt) = app.try_state::<crate::ptt::PttController>() {
+        ptt.configure_zoom(map_visible, &prefs.zoom_in_key, &prefs.zoom_out_key);
+    }
 }
 
 pub struct TrayState {
     connected: AtomicBool,
     quitting: AtomicBool,
     prefs: Mutex<OverlayPrefs>,
+    voice_state: Mutex<VoiceStatePayload>,
+    map_state: Mutex<OverlayMapStatePayload>,
     toggle_mute_item: MenuItem<tauri::Wry>,
     toggle_deafen_item: MenuItem<tauri::Wry>,
     leave_voice_item: MenuItem<tauri::Wry>,
     show_overlay_item: CheckMenuItem<tauri::Wry>,
+    voice_status_item: CheckMenuItem<tauri::Wry>,
+    notices_item: CheckMenuItem<tauri::Wry>,
+    map_item: CheckMenuItem<tauri::Wry>,
     corner_items: [(&'static str, CheckMenuItem<tauri::Wry>); 4],
     tray: TrayIcon<tauri::Wry>,
 }
 
 impl TrayState {
     pub fn set_voice_state(&self, state: &VoiceStatePayload) {
+        {
+            let mut guard = self.voice_state.lock().expect("voice state lock poisoned");
+            *guard = state.clone();
+        }
         self.connected.store(state.connected, Ordering::Relaxed);
         let _ = self.toggle_mute_item.set_enabled(state.connected);
         let _ = self.toggle_deafen_item.set_enabled(state.connected);
@@ -146,6 +312,29 @@ impl TrayState {
         let _ = self.tray.set_tooltip(Some(tooltip));
     }
 
+    pub fn current_voice_state(&self) -> VoiceStatePayload {
+        self.voice_state
+            .lock()
+            .expect("voice state lock poisoned")
+            .clone()
+    }
+
+    pub fn set_map_state(&self, state: &OverlayMapStatePayload) {
+        let mut guard = self.map_state.lock().expect("map state lock poisoned");
+        *guard = state.clone();
+    }
+
+    pub fn current_map_state(&self) -> OverlayMapStatePayload {
+        self.map_state
+            .lock()
+            .expect("map state lock poisoned")
+            .clone()
+    }
+
+    pub fn current_prefs(&self) -> OverlayPrefs {
+        self.prefs.lock().expect("prefs lock poisoned").clone()
+    }
+
     pub fn is_voice_connected(&self) -> bool {
         self.connected.load(Ordering::Relaxed)
     }
@@ -158,28 +347,63 @@ impl TrayState {
         self.quitting.load(Ordering::Relaxed)
     }
 
-    pub fn toggle_overlay(&self, app: &AppHandle) {
-        let updated = {
+    fn sync_menu_checks(&self, prefs: &OverlayPrefs) {
+        let _ = self.show_overlay_item.set_checked(prefs.visible);
+        let _ = self.voice_status_item.set_checked(prefs.voice_status);
+        let _ = self.notices_item.set_checked(prefs.notices);
+        let _ = self.map_item.set_checked(prefs.map);
+        for (id, item) in &self.corner_items {
+            let _ = item.set_checked(*id == prefs.corner);
+        }
+    }
+
+    pub fn set_prefs(&self, app: &AppHandle, next: OverlayPrefs, emit_main: bool) -> OverlayPrefs {
+        let sanitized = next.sanitized();
+        {
             let mut guard = self.prefs.lock().expect("prefs lock poisoned");
-            guard.visible = !guard.visible;
-            guard.clone()
-        };
-        let _ = self.show_overlay_item.set_checked(updated.visible);
-        save_overlay_prefs(app, &updated);
-        apply_overlay_prefs(app, &updated);
+            *guard = sanitized.clone();
+        }
+        self.sync_menu_checks(&sanitized);
+        save_overlay_prefs(app, &sanitized);
+        apply_overlay_prefs(app, &sanitized);
+        if emit_main {
+            let _ = app.emit_to("main", "overlay-prefs-changed", &sanitized);
+        }
+        sanitized
+    }
+
+    pub fn step_map_zoom(&self, app: &AppHandle, zoom_in: bool) -> OverlayPrefs {
+        let current = self.current_prefs();
+        let next_zoom = step_zoom_value(current.map_zoom, zoom_in);
+        if (next_zoom - current.map_zoom).abs() < 1e-6 {
+            return current;
+        }
+        let mut next = current;
+        next.map_zoom = next_zoom;
+        self.set_prefs(app, next, true)
+    }
+
+    pub fn toggle_overlay(&self, app: &AppHandle) {
+        let mut next = self.current_prefs();
+        next.visible = !next.visible;
+        self.set_prefs(app, next, true);
+    }
+
+    pub fn toggle_element(&self, app: &AppHandle, element: &str) {
+        let mut next = self.current_prefs();
+        match element {
+            "voice_status" => next.voice_status = !next.voice_status,
+            "notices" => next.notices = !next.notices,
+            "map" => next.map = !next.map,
+            _ => return,
+        }
+        self.set_prefs(app, next, true);
     }
 
     pub fn set_overlay_corner(&self, app: &AppHandle, corner: &str) {
-        let updated = {
-            let mut guard = self.prefs.lock().expect("prefs lock poisoned");
-            guard.corner = corner.to_string();
-            guard.clone()
-        };
-        for (id, item) in &self.corner_items {
-            let _ = item.set_checked(*id == updated.corner);
-        }
-        save_overlay_prefs(app, &updated);
-        apply_overlay_prefs(app, &updated);
+        let mut next = self.current_prefs();
+        next.corner = corner.to_string();
+        self.set_prefs(app, next, true);
     }
 }
 
@@ -203,10 +427,40 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayState> {
     let show_overlay_item = CheckMenuItem::with_id(
         app,
         "overlay_toggle",
-        "Show In-Game Overlay",
+        "Show In-Game Overlays",
         true,
         initial_prefs.visible,
         None::<&str>,
+    )?;
+    let voice_status_item = CheckMenuItem::with_id(
+        app,
+        "overlay_voice_status",
+        "Voice Status",
+        true,
+        initial_prefs.voice_status,
+        None::<&str>,
+    )?;
+    let notices_item = CheckMenuItem::with_id(
+        app,
+        "overlay_notices",
+        "Action Notices",
+        true,
+        initial_prefs.notices,
+        None::<&str>,
+    )?;
+    let map_item = CheckMenuItem::with_id(
+        app,
+        "overlay_map",
+        "Top-Right Mini-Map",
+        true,
+        initial_prefs.map,
+        None::<&str>,
+    )?;
+    let elements_menu = Submenu::with_items(
+        app,
+        "Overlay Elements",
+        true,
+        &[&voice_status_item, &notices_item, &map_item],
     )?;
     let corner_tl = CheckMenuItem::with_id(
         app,
@@ -242,7 +496,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayState> {
     )?;
     let corner_menu = Submenu::with_items(
         app,
-        "Overlay Corner",
+        "Voice Overlay Corner",
         true,
         &[&corner_tl, &corner_tr, &corner_bl, &corner_br],
     )?;
@@ -257,6 +511,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayState> {
             &toggle_deafen_item,
             &leave_voice_item,
             &show_overlay_item,
+            &elements_menu,
             &corner_menu,
             &separator,
             &quit_item,
@@ -299,6 +554,21 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayState> {
             "overlay_toggle" => {
                 if let Some(tray) = app.try_state::<TrayState>() {
                     tray.toggle_overlay(app);
+                }
+            }
+            "overlay_voice_status" => {
+                if let Some(tray) = app.try_state::<TrayState>() {
+                    tray.toggle_element(app, "voice_status");
+                }
+            }
+            "overlay_notices" => {
+                if let Some(tray) = app.try_state::<TrayState>() {
+                    tray.toggle_element(app, "notices");
+                }
+            }
+            "overlay_map" => {
+                if let Some(tray) = app.try_state::<TrayState>() {
+                    tray.toggle_element(app, "map");
                 }
             }
             "corner_top_left" => {
@@ -350,10 +620,15 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayState> {
         connected: AtomicBool::new(false),
         quitting: AtomicBool::new(false),
         prefs: Mutex::new(initial_prefs),
+        voice_state: Mutex::new(VoiceStatePayload::default()),
+        map_state: Mutex::new(OverlayMapStatePayload::default()),
         toggle_mute_item,
         toggle_deafen_item,
         leave_voice_item,
         show_overlay_item,
+        voice_status_item,
+        notices_item,
+        map_item,
         corner_items: [
             ("top-left", corner_tl),
             ("top-right", corner_tr),
@@ -362,4 +637,49 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayState> {
         ],
         tray,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitizes_overlay_prefs_and_legacy_json() {
+        let legacy: OverlayPrefs = serde_json::from_str(r#"{"visible":false,"corner":"top-right"}"#)
+            .expect("legacy json should parse");
+        let sanitized = legacy.sanitized();
+        assert!(!sanitized.visible);
+        assert!(sanitized.voice_status);
+        assert!(sanitized.notices);
+        assert!(sanitized.map);
+        assert_eq!(sanitized.corner, "top-right");
+        assert_eq!(sanitized.map_zoom, 3.5);
+        assert_eq!(sanitized.zoom_in_key, "Equal");
+        assert_eq!(sanitized.zoom_out_key, "Minus");
+
+        let invalid = OverlayPrefs {
+            visible: true,
+            voice_status: true,
+            notices: false,
+            map: true,
+            corner: "center".into(),
+            map_zoom: 999.0,
+            zoom_in_key: "Enter".into(),
+            zoom_out_key: "Equal".into(),
+        }
+        .sanitized();
+        assert_eq!(invalid.corner, "top-left");
+        assert_eq!(invalid.map_zoom, 12.0);
+        assert_eq!(invalid.zoom_in_key, "Equal");
+        assert_eq!(invalid.zoom_out_key, "Minus");
+    }
+
+    #[test]
+    fn steps_map_zoom_across_supported_levels() {
+        assert_eq!(step_zoom_value(3.5, true), 5.0);
+        assert_eq!(step_zoom_value(5.0, true), 7.5);
+        assert_eq!(step_zoom_value(11.0, true), 11.0);
+        assert_eq!(step_zoom_value(3.5, false), 2.25);
+        assert_eq!(step_zoom_value(1.5, false), 1.5);
+    }
 }
