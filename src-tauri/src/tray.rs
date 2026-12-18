@@ -7,12 +7,14 @@ use tauri::{AppHandle, Emitter, Manager};
 
 pub const TRAY_ID: &str = "the-fated-tray";
 
-#[derive(Debug, Clone, Deserialize, Default)]
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct VoiceStatePayload {
     pub connected: bool,
     pub muted: bool,
     pub deafened: bool,
+    #[serde(default)]
+    pub speaking: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]

@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Voice Overlay</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: transparent;
+      user-select: none;
+      pointer-events: none;
+      font-family: Consolas, "Cascadia Mono", ui-monospace, monospace;
+    }
+    .hud {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 4px 10px;
+      border-radius: 4px;
+      background: rgba(12, 12, 12, 0.72);
+      color: #f3f3f3;
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
+    }
+    .dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      flex: 0 0 auto;
+      background: #e04848;
+    }
+    .hud.connected .dot { background: #38c172; }
+    .hud.talking .dot { background: #f29d4b; box-shadow: 0 0 6px rgba(242, 157, 75, 0.85); }
+    .hud.deafened .dot { background: #e04848; }
+  </style>
+</head>
+<body>
+  <div id="hud" class="hud">
+    <span class="dot" aria-hidden="true"></span>
+    <span id="label">NOT CONNECTED</span>
+  </div>
+  <script>
+    const hud = document.getElementById('hud');
+    const label = document.getElementById('label');
+    function applyState(s) {
+      const connected = Boolean(s && s.connected);
+      const deafened = Boolean(s && s.deafened);
+      const talking = Boolean(s && (s.speaking || (connected && !s.muted && !deafened)));
+      hud.classList.toggle('connected', connected && !talking && !deafened);
+      hud.classList.toggle('talking', connected && talking);
+      hud.classList.toggle('deafened', connected && deafened);
+      label.textContent = !connected
+        ? 'NOT CONNECTED'
+        : deafened
+          ? 'DEAFENED'
+          : talking
+            ? 'TALKING'
+            : 'NOT TALKING';
+    }
+    if (window.__TAURI__?.event?.listen) {
+      window.__TAURI__.event.listen('voice-overlay-state', ev => applyState(ev?.payload));
+    }
+  </script>
+</body>
+</html>

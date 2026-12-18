@@ -6,7 +6,7 @@ use ptt::{PttConfig, PttController, SUPPORTED_PTT_KEYS};
 use security::{classify_navigation, is_companion_origin, is_microphone_allowed, NavigationDecision, COMPANION_URL};
 use serde::Serialize;
 use tauri::webview::{NewWindowResponse, PageLoadEvent};
-use tauri::{Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri::{Emitter, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_opener::OpenerExt;
 use tray::{setup_tray, show_main_window, TrayState, VoiceStatePayload};
 
@@ -35,6 +35,7 @@ fn set_ptt_config(
 
 #[tauri::command]
 fn set_voice_state(
+    app: tauri::AppHandle,
     webview: tauri::Webview,
     tray: tauri::State<'_, TrayState>,
     state: VoiceStatePayload,
@@ -44,6 +45,7 @@ fn set_voice_state(
         return Err("forbidden_origin".to_string());
     }
     tray.set_voice_state(&state);
+    let _ = app.emit_to("overlay", "voice-overlay-state", &state);
     Ok(())
 }
 
@@ -85,6 +87,25 @@ pub fn run() {
             let companion_url: url::Url = COMPANION_URL.parse()?;
             let nav_handle = app.handle().clone();
             let new_window_handle = app.handle().clone();
+
+            if let Ok(overlay) = WebviewWindowBuilder::new(
+                app,
+                "overlay",
+                WebviewUrl::App("overlay.html".into()),
+            )
+            .title("The Fated Overlay")
+            .decorations(false)
+            .transparent(true)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .resizable(false)
+            .focused(false)
+            .inner_size(210.0, 38.0)
+            .position(16.0, 38.0)
+            .build()
+            {
+                let _ = overlay.set_ignore_cursor_events(true);
+            }
 
             WebviewWindowBuilder::new(app, "main", WebviewUrl::External(companion_url))
                 .title("The Fated")
