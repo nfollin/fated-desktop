@@ -13,6 +13,7 @@
     "core:event:default",
     "allow-set-ptt-config",
     "allow-set-voice-state",
+    "allow-set-overlay-notice",
     "allow-get-desktop-info"
   ]
 }

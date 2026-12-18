@@ -3,6 +3,7 @@ fn main() {
         tauri_build::AppManifest::new().commands(&[
             "set_ptt_config",
             "set_voice_state",
+            "set_overlay_notice",
             "get_desktop_info",
         ]),
     );

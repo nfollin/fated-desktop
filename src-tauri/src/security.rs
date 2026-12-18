@@ -40,6 +40,54 @@ pub fn is_microphone_allowed(url: &Url) -> bool {
     is_companion_origin(url)
 }
 
+pub const OVERLAY_NOTICE_MAX_CHARS: usize = 160;
+
+pub fn is_allowed_overlay_notice_kind(kind: &str) -> bool {
+    matches!(
+        kind,
+        "clear" | "storage-countdown" | "storage-voucher" | "voice-required" | "info"
+    )
+}
+
+fn is_bidi_override(c: char) -> bool {
+    matches!(
+        c,
+        '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+    )
+}
+
+pub fn sanitize_overlay_notice_text(raw: &str) -> String {
+    let mut collapsed = String::with_capacity(raw.len().min(OVERLAY_NOTICE_MAX_CHARS));
+    let mut pending_space = false;
+
+    for c in raw.chars() {
+        if is_bidi_override(c) {
+            continue;
+        }
+        if c.is_whitespace() {
+            if !collapsed.is_empty() {
+                pending_space = true;
+            }
+            continue;
+        }
+        if c.is_control() {
+            continue;
+        }
+        if pending_space {
+            collapsed.push(' ');
+            pending_space = false;
+        }
+        collapsed.push(c);
+    }
+
+    collapsed
+        .chars()
+        .take(OVERLAY_NOTICE_MAX_CHARS)
+        .collect::<String>()
+        .trim_end()
+        .to_string()
+}
+
 pub fn classify_navigation(url: &Url) -> NavigationDecision {
     if !has_clean_https_authority(url) {
         return NavigationDecision::Block;
@@ -141,5 +189,35 @@ mod tests {
         assert!(!is_microphone_allowed(
             &Url::parse("http://fated.laserfate.com/voice").unwrap()
         ));
+    }
+
+    #[test]
+    fn validates_overlay_notice_kinds() {
+        for allowed in [
+            "clear",
+            "storage-countdown",
+            "storage-voucher",
+            "voice-required",
+            "info",
+        ] {
+            assert!(is_allowed_overlay_notice_kind(allowed));
+        }
+        for rejected in ["", "alert", "script", "CLEAR", "storage-countdown "] {
+            assert!(!is_allowed_overlay_notice_kind(rejected));
+        }
+    }
+
+    #[test]
+    fn sanitizes_overlay_notice_text() {
+        assert_eq!(
+            sanitize_overlay_notice_text("  Hello\n\tworld\r\n  "),
+            "Hello world"
+        );
+        assert_eq!(
+            sanitize_overlay_notice_text("Safe\x00\x1b\u{202E}text\u{2066}here\u{200E}!"),
+            "Safetexthere!"
+        );
+        let long = "a".repeat(200);
+        assert_eq!(sanitize_overlay_notice_text(&long).chars().count(), 160);
     }
 }
