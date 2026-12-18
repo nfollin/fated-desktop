@@ -135,6 +135,9 @@ pub fn run() {
             let nav_handle = app.handle().clone();
             let new_window_handle = app.handle().clone();
 
+            const BROWSER_ARGS: &str =
+                "--disable-features=msWebOOUI,msPdfOOUI --disable-background-timer-throttling";
+
             if let Ok(overlay) = WebviewWindowBuilder::new(
                 app,
                 "overlay",
@@ -149,6 +152,7 @@ pub fn run() {
             .focused(false)
             .inner_size(360.0, 80.0)
             .position(16.0, 38.0)
+            .additional_browser_args(BROWSER_ARGS)
             .build()
             {
                 let _ = overlay.set_ignore_cursor_events(true);
@@ -158,9 +162,7 @@ pub fn run() {
                 .title("The Fated")
                 .inner_size(1280.0, 860.0)
                 .min_inner_size(380.0, 640.0)
-                .additional_browser_args(
-                    "--disable-features=msWebOOUI,msPdfOOUI --disable-background-timer-throttling",
-                )
+                .additional_browser_args(BROWSER_ARGS)
                 .on_navigation(move |url| match classify_navigation(url) {
                     NavigationDecision::AllowInApp => true,
                     NavigationDecision::OpenExternal => {
