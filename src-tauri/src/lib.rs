@@ -149,6 +149,8 @@ pub fn run() {
             .title("The Fated Overlay")
             .decorations(false)
             .transparent(true)
+            .shadow(false)
+            .background_color(tauri::window::Color(0, 0, 0, 0))
             .always_on_top(true)
             .skip_taskbar(true)
             .resizable(false)
@@ -206,7 +208,10 @@ pub fn run() {
                     if matches!(payload.event(), PageLoadEvent::Started) {
                         let url = payload.url();
                         let on_voice = is_companion_origin(url) && url.path() == "/voice";
-                        if !on_voice {
+                        let top_on_voice = webview
+                            .url()
+                            .is_ok_and(|u| is_companion_origin(&u) && u.path() == "/voice");
+                        if !on_voice && !top_on_voice {
                             let app = webview.app_handle();
                             if let Some(ptt) = app.try_state::<PttController>() {
                                 ptt.disarm(app);
