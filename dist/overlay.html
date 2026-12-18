@@ -45,27 +45,6 @@
     <span class="dot" aria-hidden="true"></span>
     <span id="label">NOT CONNECTED</span>
   </div>
-  <script>
-    const hud = document.getElementById('hud');
-    const label = document.getElementById('label');
-    function applyState(s) {
-      const connected = Boolean(s && s.connected);
-      const deafened = Boolean(s && s.deafened);
-      const talking = Boolean(s && (s.speaking || (connected && !s.muted && !deafened)));
-      hud.classList.toggle('connected', connected && !talking && !deafened);
-      hud.classList.toggle('talking', connected && talking);
-      hud.classList.toggle('deafened', connected && deafened);
-      label.textContent = !connected
-        ? 'NOT CONNECTED'
-        : deafened
-          ? 'DEAFENED'
-          : talking
-            ? 'TALKING'
-            : 'NOT TALKING';
-    }
-    if (window.__TAURI__?.event?.listen) {
-      window.__TAURI__.event.listen('voice-overlay-state', ev => applyState(ev?.payload));
-    }
-  </script>
+  <script src="overlay.js"></script>
 </body>
 </html>

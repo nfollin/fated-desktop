@@ -1,0 +1,49 @@
+# Security Policy
+
+This document describes the security model, permission boundaries, and vulnerability reporting process for **The Fated** Windows desktop companion app (`nfollin/fated-desktop`, bundle ID `com.laserfate.thefated`), built with Tauri v2 and WebView2.
+
+## Trust Boundary & Origin ACL
+
+- **Strict Companion Origin (`src-tauri/capabilities/fated-remote.json`, `src-tauri/src/security.rs`):**
+  - The main application window loads `https://fated.laserfate.com`.
+  - Tauri's `fated-remote` capability grants access to `core:event:default` and the three desktop commands (`set_ptt_config`, `set_voice_state`, `get_desktop_info`) **only** to window `main` when loaded from `https://fated.laserfate.com/*` (`local: false`).
+  - Every Rust command handler (`src-tauri/src/lib.rs`) also independently verifies `is_companion_origin(&url)`—requiring `https`, host `fated.laserfate.com`, default port (no explicit port), and no URL username/password—returning `forbidden_origin` on any mismatch.
+- **Microphone & Hardware Permissions (`on_permission_request`):**
+  - Only `PermissionKind::Microphone` is allowed, and **only** when the webview's current origin satisfies `is_microphone_allowed(&url)` (`https://fated.laserfate.com`).
+  - All other permissions (camera, geolocation, notifications, etc.) and microphone requests from any other origin—including Steam OpenID pages—are denied.
+
+## Navigation & External Link Handling
+
+- **`classify_navigation` (`src-tauri/src/security.rs`, `src-tauri/src/lib.rs`):**
+  - **Allowed in-app:** Only clean `https://` URLs with no embedded userinfo and no custom port on `fated.laserfate.com`, `steamcommunity.com`, or `login.steampowered.com` (for Steam OpenID sign-in).
+  - **Opened externally:** Any other clean `https://` link (such as Twitch or external community links) is intercepted in `on_navigation` and `on_new_window` and opened in your default system browser via `tauri-plugin-opener` (`open_js_links_on_click(false)`).
+  - **Blocked outright:** Plaintext `http://` (including `localhost`/`127.0.0.1`), `file://`, `javascript:`, `data:`, `blob:`, `vbscript:`, `ftp://`, malformed URLs, and any URL containing `user:pass@` authority credentials are blocked.
+
+## Global Push-to-Talk & Game Isolation (`src-tauri/src/ptt.rs`)
+
+- **Minimal Key Watching:**
+  - The `fated-ptt-watcher` thread sleeps on a `Condvar` whenever Push to Talk is disarmed. Navigating away from `/voice` immediately disarms PTT (`on_page_load`) and resets tray voice state.
+  - While armed, `GetAsyncKeyState` polls **only** the single virtual-key/modifier combo configured by the user (every 10 ms), using an `awaiting_release_before_arm` guard so holding a key while arming cannot latch the mic open.
+  - It never installs a global keyboard hook (`SetWindowsHookEx`), never logs or buffers arbitrary keystrokes, and emits only a boolean `{ pressed }` state to the companion page.
+- **Process Focus Check (`game_only` mode):**
+  - When "Only when The Isle is focused" is enabled, `is_the_isle_foreground()` inspects the foreground window's PID via `GetForegroundWindow`, `GetWindowThreadProcessId`, `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, ...)`, and `QueryFullProcessImageNameW` strictly to match the executable basename `TheIsleClient-Win64-Shipping.exe` (case-insensitively).
+- **No Game File or Memory Modification:**
+  - `fated-desktop` never opens The Isle with read/write memory rights (`PROCESS_VM_READ` / `PROCESS_VM_WRITE`), never injects DLLs, never hooks graphics APIs, and never reads or modifies The Isle's files, saves, or Easy Anti-Cheat protected binaries.
+
+## Transparent Click-Through Voice Overlay (`dist/overlay.html`)
+
+- **Isolated Local HUD Window:**
+  - The overlay window (`overlay`) is a local static asset (`WebviewUrl::App("overlay.html")`) configured as `decorations(false)`, `transparent(true)`, `always_on_top(true)`, `skip_taskbar(true)`, `focused(false)`, and `set_ignore_cursor_events(true)` (plus CSS `pointer-events: none`) so it can never intercept mouse/keyboard input or steal game focus.
+- **Safe Rendering & Upcoming Transient Notices:**
+  - `overlay.html` updates text strictly via `textContent` and CSS classes (`NOT CONNECTED`, `NOT TALKING`, `TALKING`, `DEAFENED`)—never `innerHTML`, `outerHTML`, `insertAdjacentHTML`, or dynamic script evaluation.
+  - Planned transient in-game status/countdown notices on the overlay (such as the 60-second dinosaur storage countdown, storage voucher code, or voice-required warnings) are designed around the same rules: origin-checked IPC from `https://fated.laserfate.com` only, strict payload validation (allowed notice type, character/length limits, control-character stripping, automatic expiration), `textContent`-only DOM rendering, and a minimal local overlay capability limited strictly to receiving overlay events.
+
+## Reporting a Vulnerability
+
+If you find a security issue in `fated-desktop` (such as an origin bypass, IPC validation flaw, privilege/capability issue, or installer/WebView2 hardening gap), please report it privately before public disclosure:
+
+1. **GitHub Security Advisories (Preferred):**  
+   `https://github.com/nfollin/fated-desktop/security/advisories/new`
+2. **Maintainer Contact:** Contact `@nfollin` privately via GitHub.
+
+Please include your Windows version, `fated-desktop` version, reproduction steps or PoC, and whether the issue affects the WebView2 container, Tauri ACL/IPC layer, PTT watcher, or overlay window.

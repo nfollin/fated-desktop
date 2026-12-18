@@ -10,7 +10,8 @@
     "withGlobalTauri": true,
     "windows": [],
     "security": {
-      "capabilities": ["fated-remote"]
+      "capabilities": ["fated-remote", "overlay-local"],
+      "csp": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'"
     }
   },
   "bundle": {

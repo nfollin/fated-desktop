@@ -1,0 +1,38 @@
+# Privacy Policy
+
+This policy explains what **The Fated** Windows desktop companion app (`nfollin/fated-desktop`, `com.laserfate.thefated`) accesses on your PC, how it interacts with `https://fated.laserfate.com` and The Isle, and what stays strictly local.
+
+## 1. No Telemetry, Analytics, or Crash Uploads
+
+`fated-desktop` does not collect, sell, or transmit usage analytics, behavioral telemetry, or automated crash reports. The desktop wrapper connects only to:
+- `https://fated.laserfate.com` (the companion site and WebRTC voice service), and
+- `https://steamcommunity.com` / `https://login.steampowered.com` when you sign in via Steam OpenID 2.0.
+
+All other HTTPS links open in your default web browser outside the app.
+
+## 2. Keyboard & Mouse Input (Push to Talk)
+
+- **Only One Key/Combo, Only While Armed:** When you enable Push to Talk on `/voice`, `fated-desktop` uses Windows `GetAsyncKeyState` to check **only** the single key or modifier combination you configured (for example, `V`, `Mouse4`, or `Ctrl+Shift+V`).
+- **Off Outside Voice:** When Push to Talk is disarmed (Open Mic, muted, deafened, disconnected, or navigating away from `/voice`), the watcher thread sleeps and performs **zero** key polling.
+- **No Keylogging:** The app never reads, records, stores, or transmits what you type, mouse clicks outside your bound PTT key, or key histories. The companion page receives only a `{ pressed: true | false }` boolean while PTT is armed.
+
+## 3. Game Focus Detection ("Only when The Isle is focused")
+
+- If you turn on **Only when The Isle is focused** in `/voice`, `fated-desktop` checks the currently focused Windows application using `GetForegroundWindow`, `GetWindowThreadProcessId`, `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)`, and `QueryFullProcessImageNameW` solely to test whether its executable name is `TheIsleClient-Win64-Shipping.exe`.
+- Window titles, paths of other applications, and running process lists are **never** logged, saved, or sent over the network.
+- `fated-desktop` never reads or modifies The Isle's files or memory.
+
+## 4. Microphone & Voice Overlay (`overlay.html`)
+
+- **Microphone Access:** Microphone permission in WebView2 is restricted exclusively to `https://fated.laserfate.com`. Audio is streamed via WebRTC directly to the `voice-mcu` server on `amp.laserfate.com`, where it is processed in memory and **never recorded or saved to disk** (see `arc-companion`'s `PRIVACY.md` for full server-side audio details).
+- **In-Game Overlay (`overlay.html`):** The transparent click-through overlay runs locally on your PC and displays only your local voice status (`NOT CONNECTED`, `NOT TALKING`, `TALKING`, `DEAFENED`)—and, when enabled, transient in-game status/countdown notices for your own session (such as a 60s dinosaur storage countdown, voucher code, or voice-required warning). The overlay makes no network requests of its own and sends no data off your device.
+
+## 5. Local Data Stored on Your PC
+
+`fated-desktop` itself creates no custom local database, key logs, or audio files. Standard WebView2 browser state for `https://fated.laserfate.com` (such as your `__Host-arc_session` cookie and site settings like theme, voice sliders, and PTT keybind in `localStorage`) is stored by Microsoft Edge WebView2 under your Windows user profile (`%LocalAppData%\com.laserfate.thefated`).
+
+## 6. Uninstalling & Removing Local Data
+
+- Uninstall **The Fated** at any time from **Windows Settings → Apps → Installed apps**.
+- To remove all local WebView2 cookies and cached site preferences, delete the `%LocalAppData%\com.laserfate.thefated` folder after quitting the app from the system tray.
+- For privacy questions or feedback, contact `@nfollin` via `https://github.com/nfollin/fated-desktop`.

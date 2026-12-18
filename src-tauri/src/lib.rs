@@ -112,7 +112,7 @@ pub fn run() {
                 .inner_size(1280.0, 860.0)
                 .min_inner_size(380.0, 640.0)
                 .additional_browser_args(
-                    "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-background-timer-throttling",
+                    "--disable-features=msWebOOUI,msPdfOOUI --disable-background-timer-throttling",
                 )
                 .on_navigation(move |url| match classify_navigation(url) {
                     NavigationDecision::AllowInApp => true,
@@ -160,6 +160,11 @@ pub fn run() {
                             if let Some(tray) = app.try_state::<TrayState>() {
                                 tray.set_voice_state(&VoiceStatePayload::default());
                             }
+                            let _ = app.emit_to(
+                                "overlay",
+                                "voice-overlay-state",
+                                &VoiceStatePayload::default(),
+                            );
                         }
                     }
                 })
