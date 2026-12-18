@@ -4,6 +4,13 @@ pub const COMPANION_URL: &str = "https://fated.laserfate.com";
 const COMPANION_HOST: &str = "fated.laserfate.com";
 const STEAM_OPENID_HOSTS: [&str; 2] = ["steamcommunity.com", "login.steampowered.com"];
 pub const INSTALLER_PATH: &str = "/downloads/TheFated-Setup.exe";
+pub const INSTALLER_MSI_PATH: &str = "/downloads/TheFated-Setup.msi";
+pub const GITHUB_HOST: &str = "github.com";
+pub const GITHUB_RELEASE_PATH_PREFIX: &str = "/nfollin/fated-desktop/releases/download/";
+const GITHUB_REDIRECT_HOSTS: [&str; 2] = [
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NavigationDecision {
@@ -125,10 +132,52 @@ pub fn is_valid_sha256_hex(raw: &str) -> bool {
 }
 
 pub fn is_allowed_installer_url(url: &Url) -> bool {
-    is_companion_origin(url)
-        && url.path() == INSTALLER_PATH
-        && url.query().is_none()
-        && url.fragment().is_none()
+    if !has_clean_https_authority(url)
+        || url.port().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return false;
+    }
+    if is_companion_origin(url) {
+        return url.path() == INSTALLER_PATH || url.path() == INSTALLER_MSI_PATH;
+    }
+    if url
+        .host_str()
+        .is_some_and(|host| host.eq_ignore_ascii_case(GITHUB_HOST))
+    {
+        let Some(rest) = url.path().strip_prefix(GITHUB_RELEASE_PATH_PREFIX) else {
+            return false;
+        };
+        let mut segments = rest.split('/');
+        let (Some(tag), Some(asset), None) = (segments.next(), segments.next(), segments.next())
+        else {
+            return false;
+        };
+        if tag.is_empty()
+            || asset.is_empty()
+            || tag == "."
+            || tag == ".."
+            || asset == "."
+            || asset == ".."
+            || asset.contains('\\')
+            || tag.contains('\\')
+        {
+            return false;
+        }
+        return asset.ends_with(".msi") || asset.ends_with(".exe");
+    }
+    false
+}
+
+pub fn is_allowed_github_redirect_url(url: &Url) -> bool {
+    has_clean_https_authority(url)
+        && url.port().is_none()
+        && url.host_str().is_some_and(|host| {
+            GITHUB_REDIRECT_HOSTS
+                .iter()
+                .any(|allowed| host.eq_ignore_ascii_case(allowed))
+        })
 }
 
 #[cfg(test)]
@@ -268,16 +317,47 @@ mod tests {
         assert!(is_allowed_installer_url(
             &Url::parse("https://fated.laserfate.com/downloads/TheFated-Setup.exe").unwrap()
         ));
+        assert!(is_allowed_installer_url(
+            &Url::parse("https://fated.laserfate.com/downloads/TheFated-Setup.msi").unwrap()
+        ));
+        assert!(is_allowed_installer_url(
+            &Url::parse(
+                "https://github.com/nfollin/fated-desktop/releases/download/v0.1.4/TheFated-0.1.4-x64.msi"
+            )
+            .unwrap()
+        ));
+        assert!(is_allowed_github_redirect_url(
+            &Url::parse("https://objects.githubusercontent.com/github-production-release-asset-123/asset?X-Amz-Signature=abc").unwrap()
+        ));
+        assert!(is_allowed_github_redirect_url(
+            &Url::parse("https://release-assets.githubusercontent.com/github-production-release-asset-123/asset?token=xyz").unwrap()
+        ));
         for bad in [
             "http://fated.laserfate.com/downloads/TheFated-Setup.exe",
             "https://fated.laserfate.com/downloads/Other.exe",
             "https://fated.laserfate.com/downloads/TheFated-Setup.exe?foo=1",
             "https://evil.example/downloads/TheFated-Setup.exe",
             "https://fated.laserfate.com:8443/downloads/TheFated-Setup.exe",
+            "http://github.com/nfollin/fated-desktop/releases/download/v0.1.4/TheFated-0.1.4-x64.msi",
+            "https://github.com/other/repo/releases/download/v0.1.4/TheFated-0.1.4-x64.msi",
+            "https://github.com/nfollin/fated-desktop/releases/download/v0.1.4/TheFated-0.1.4-x64.msi?foo=1",
+            "https://github.com/nfollin/fated-desktop/releases/download/../TheFated-0.1.4-x64.msi",
+            "https://github.com/nfollin/fated-desktop/releases/download/v0.1.4/TheFated-0.1.4-x64.zip",
         ] {
             assert!(
                 !is_allowed_installer_url(&Url::parse(bad).unwrap()),
                 "expected {bad} to be rejected"
+            );
+        }
+        for bad_redirect in [
+            "http://objects.githubusercontent.com/asset",
+            "https://evil.example/asset",
+            "https://objects.githubusercontent.com:8443/asset",
+            "https://user:pass@objects.githubusercontent.com/asset",
+        ] {
+            assert!(
+                !is_allowed_github_redirect_url(&Url::parse(bad_redirect).unwrap()),
+                "expected redirect {bad_redirect} to be rejected"
             );
         }
     }

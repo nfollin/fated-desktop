@@ -12,8 +12,8 @@ use tokio::io::AsyncWriteExt;
 use url::Url;
 
 use crate::security::{
-    is_allowed_installer_url, is_newer_semver, is_valid_sha256_hex, parse_semver_triple,
-    COMPANION_URL,
+    is_allowed_github_redirect_url, is_allowed_installer_url, is_newer_semver,
+    is_valid_sha256_hex, parse_semver_triple, COMPANION_URL,
 };
 use crate::tray::{OverlayUpdatePayload, TrayState};
 
@@ -21,6 +21,47 @@ pub const UPDATE_CHECK_INITIAL_DELAY: Duration = Duration::from_secs(5);
 pub const UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(300);
 pub const MAX_INSTALLER_BYTES: u64 = 256 * 1024 * 1024;
 pub const MIN_INSTALLER_BYTES: u64 = 64 * 1024;
+pub const MSI_MAGIC: &[u8; 8] = &[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstallerKind {
+    Msi,
+    Exe,
+}
+
+impl InstallerKind {
+    pub fn from_url(url: &Url) -> Option<Self> {
+        let lower = url.path().to_ascii_lowercase();
+        if lower.ends_with(".msi") {
+            Some(Self::Msi)
+        } else if lower.ends_with(".exe") {
+            Some(Self::Exe)
+        } else {
+            None
+        }
+    }
+
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Msi => "msi",
+            Self::Exe => "exe",
+        }
+    }
+
+    pub fn magic_bytes(self) -> &'static [u8] {
+        match self {
+            Self::Msi => MSI_MAGIC,
+            Self::Exe => b"MZ",
+        }
+    }
+
+    pub fn header_error(self) -> &'static str {
+        match self {
+            Self::Msi => "invalid_msi_header",
+            Self::Exe => "invalid_pe_header",
+        }
+    }
+}
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -68,6 +109,26 @@ pub fn current_version() -> &'static str {
 fn build_http_client(timeout: Duration) -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .redirect(Policy::none())
+        .timeout(timeout)
+        .user_agent(format!("TheFatedDesktop/{}", current_version()))
+        .build()
+        .map_err(|e| format!("http_client_error: {e}"))
+}
+
+fn build_installer_download_client(timeout: Duration) -> Result<reqwest::Client, String> {
+    let policy = Policy::custom(|attempt| {
+        if attempt.previous().len() >= 3 {
+            return attempt.error("too_many_redirects");
+        }
+        let target = attempt.url();
+        if is_allowed_github_redirect_url(target) || is_allowed_installer_url(target) {
+            attempt.follow()
+        } else {
+            attempt.error("forbidden_redirect")
+        }
+    });
+    reqwest::Client::builder()
+        .redirect(policy)
         .timeout(timeout)
         .user_agent(format!("TheFatedDesktop/{}", current_version()))
         .build()
@@ -181,15 +242,19 @@ fn hex_lower(bytes: &[u8]) -> String {
 }
 
 #[cfg(test)]
-pub fn verify_installer_bytes(bytes: &[u8], expected_sha256: &str) -> Result<(), String> {
+pub fn verify_installer_bytes(
+    bytes: &[u8],
+    expected_sha256: &str,
+    kind: InstallerKind,
+) -> Result<(), String> {
     if !is_valid_sha256_hex(expected_sha256) {
         return Err("invalid_expected_sha256".to_string());
     }
     if (bytes.len() as u64) < MIN_INSTALLER_BYTES {
         return Err("installer_too_small".to_string());
     }
-    if !bytes.starts_with(b"MZ") {
-        return Err("invalid_pe_header".to_string());
+    if !bytes.starts_with(kind.magic_bytes()) {
+        return Err(kind.header_error().to_string());
     }
     let actual = hex_lower(&Sha256::digest(bytes));
     if actual != expected_sha256.trim().to_ascii_lowercase() {
@@ -224,6 +289,7 @@ async fn download_and_verify_installer(
     expected_sha256: &str,
     latest_version: Option<&str>,
     dest_path: &Path,
+    kind: InstallerKind,
 ) -> Result<(), String> {
     let url = Url::parse(url_str).map_err(|e| format!("invalid_installer_url: {e}"))?;
     if !is_allowed_installer_url(&url) {
@@ -237,10 +303,11 @@ async fn download_and_verify_installer(
             .await
             .map_err(|e| format!("create_updates_dir_failed: {e}"))?;
     }
-    let part_path = dest_path.with_extension("exe.part");
+    let part_ext = format!("{}.part", kind.extension());
+    let part_path = dest_path.with_extension(part_ext);
     let _ = tokio::fs::remove_file(&part_path).await;
 
-    let client = build_http_client(Duration::from_secs(120))?;
+    let client = build_installer_download_client(Duration::from_secs(120))?;
     let resp = client
         .get(url)
         .header("Cache-Control", "no-store")
@@ -256,8 +323,9 @@ async fn download_and_verify_installer(
         .map_err(|e| format!("create_part_failed: {e}"))?;
     let mut hasher = Sha256::new();
     let mut written: u64 = 0;
+    let expected_magic = kind.magic_bytes();
     let mut header_checked = false;
-    let mut header_buf = [0u8; 2];
+    let mut header_buf = [0u8; 8];
     let mut header_len = 0usize;
     let mut last_pct: u8 = 0;
     let mut stream = resp.bytes_stream();
@@ -275,13 +343,13 @@ async fn download_and_verify_installer(
             return Err("installer_too_large".to_string());
         }
         if !header_checked {
-            let take = (2 - header_len).min(chunk.len());
+            let take = (expected_magic.len() - header_len).min(chunk.len());
             header_buf[header_len..header_len + take].copy_from_slice(&chunk[..take]);
             header_len += take;
-            if header_len == 2 {
-                if &header_buf != b"MZ" {
+            if header_len == expected_magic.len() {
+                if &header_buf[..expected_magic.len()] != expected_magic {
                     let _ = tokio::fs::remove_file(&part_path).await;
-                    return Err("invalid_pe_header".to_string());
+                    return Err(kind.header_error().to_string());
                 }
                 header_checked = true;
             }
@@ -363,12 +431,26 @@ pub async fn install_update(app: AppHandle) -> Result<(), String> {
         return Err(err);
     };
 
+    let parsed_url = Url::parse(download_url).map_err(|e| {
+        let err = format!("invalid_installer_url: {e}");
+        emit_progress(&app, "error", 0, status.latest_version.clone(), Some(err.clone()));
+        err
+    })?;
+    let kind = InstallerKind::from_url(&parsed_url).ok_or_else(|| {
+        let err = "unsupported_installer_kind".to_string();
+        emit_progress(&app, "error", 0, status.latest_version.clone(), Some(err.clone()));
+        err
+    })?;
+
     let version_tag = status
         .latest_version
         .as_deref()
         .map(safe_version_filename)
         .unwrap_or_else(|| "latest".to_string());
-    let dest_path = updates_dir(&app)?.join(format!("TheFated-Setup-{version_tag}.exe"));
+    let dest_path = updates_dir(&app)?.join(format!(
+        "TheFated-Setup-{version_tag}.{}",
+        kind.extension()
+    ));
 
     emit_progress(&app, "downloading", 0, status.latest_version.clone(), None);
     if let Err(err) = download_and_verify_installer(
@@ -377,6 +459,7 @@ pub async fn install_update(app: AppHandle) -> Result<(), String> {
         sha256,
         status.latest_version.as_deref(),
         &dest_path,
+        kind,
     )
     .await
     {
@@ -385,14 +468,22 @@ pub async fn install_update(app: AppHandle) -> Result<(), String> {
     }
 
     emit_progress(&app, "installing", 100, status.latest_version.clone(), None);
-    Command::new(&dest_path)
-        .args(["/P", "/R", "/UPDATE"])
-        .spawn()
-        .map_err(|e| {
-            let err = format!("launch_installer_failed: {e}");
-            emit_progress(&app, "error", 100, status.latest_version.clone(), Some(err.clone()));
-            err
-        })?;
+    let spawn_res = match kind {
+        InstallerKind::Msi => {
+            let dest_str = dest_path.to_string_lossy().into_owned();
+            Command::new("msiexec.exe")
+                .args(["/i", &dest_str, "/passive"])
+                .spawn()
+        }
+        InstallerKind::Exe => Command::new(&dest_path)
+            .args(["/P", "/R", "/UPDATE"])
+            .spawn(),
+    };
+    spawn_res.map_err(|e| {
+        let err = format!("launch_installer_failed: {e}");
+        emit_progress(&app, "error", 100, status.latest_version.clone(), Some(err.clone()));
+        err
+    })?;
 
     if let Some(tray) = app.try_state::<TrayState>() {
         tray.mark_quitting();
@@ -428,6 +519,24 @@ mod tests {
         );
         assert_eq!(status.sha256.as_deref(), Some("a".repeat(64).as_str()));
 
+        let gh = resolve_update_status(
+            VoiceConfigResponse {
+                desktop_url: Some(
+                    "https://github.com/nfollin/fated-desktop/releases/download/v0.2.0/TheFated-0.2.0-x64.msi"
+                        .into(),
+                ),
+                desktop_version: Some("0.2.0".into()),
+                desktop_sha256: Some("B".repeat(64)),
+            },
+            "0.1.3",
+        )
+        .unwrap();
+        assert!(gh.needs_update);
+        assert_eq!(
+            gh.download_url.as_deref(),
+            Some("https://github.com/nfollin/fated-desktop/releases/download/v0.2.0/TheFated-0.2.0-x64.msi")
+        );
+
         let same = resolve_update_status(
             VoiceConfigResponse {
                 desktop_url: Some("/downloads/TheFated-Setup.exe".into()),
@@ -441,26 +550,39 @@ mod tests {
     }
 
     #[test]
-    fn verifies_pe_header_length_and_sha256() {
+    fn verifies_pe_and_msi_headers_length_and_sha256() {
         let mut fake_exe = vec![0u8; MIN_INSTALLER_BYTES as usize];
         fake_exe[0] = b'M';
         fake_exe[1] = b'Z';
-        let digest = hex_lower(&Sha256::digest(&fake_exe));
-        assert!(verify_installer_bytes(&fake_exe, &digest).is_ok());
+        let exe_digest = hex_lower(&Sha256::digest(&fake_exe));
+        assert!(verify_installer_bytes(&fake_exe, &exe_digest, InstallerKind::Exe).is_ok());
 
-        let mut bad_header = fake_exe.clone();
-        bad_header[0] = b'X';
+        let mut bad_exe = fake_exe.clone();
+        bad_exe[0] = b'X';
         assert_eq!(
-            verify_installer_bytes(&bad_header, &digest).unwrap_err(),
+            verify_installer_bytes(&bad_exe, &exe_digest, InstallerKind::Exe).unwrap_err(),
             "invalid_pe_header"
         );
         assert_eq!(
-            verify_installer_bytes(&fake_exe, &"0".repeat(64)).unwrap_err(),
+            verify_installer_bytes(&fake_exe, &"0".repeat(64), InstallerKind::Exe).unwrap_err(),
             "sha256_mismatch"
         );
         assert_eq!(
-            verify_installer_bytes(b"MZ", &digest).unwrap_err(),
+            verify_installer_bytes(b"MZ", &exe_digest, InstallerKind::Exe).unwrap_err(),
             "installer_too_small"
+        );
+
+        let mut fake_msi = vec![0u8; MIN_INSTALLER_BYTES as usize];
+        fake_msi[..8].copy_from_slice(MSI_MAGIC);
+        let msi_digest = hex_lower(&Sha256::digest(&fake_msi));
+        assert!(verify_installer_bytes(&fake_msi, &msi_digest, InstallerKind::Msi).is_ok());
+        assert_eq!(
+            verify_installer_bytes(&fake_exe, &exe_digest, InstallerKind::Msi).unwrap_err(),
+            "invalid_msi_header"
+        );
+        assert_eq!(
+            verify_installer_bytes(&fake_msi, &msi_digest, InstallerKind::Exe).unwrap_err(),
+            "invalid_pe_header"
         );
     }
 
