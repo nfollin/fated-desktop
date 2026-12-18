@@ -235,6 +235,22 @@ async fn install_desktop_update(
     install_update(app).await
 }
 
+fn spawn_game_visibility_watcher(app: tauri::AppHandle) {
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            let Some(tray) = app.try_state::<TrayState>() else {
+                break;
+            };
+            if tray.is_quitting() {
+                break;
+            }
+            let foreground = crate::ptt::is_the_isle_foreground();
+            tray.set_game_foreground(&app, foreground);
+        }
+    });
+}
+
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -286,6 +302,7 @@ pub fn run() {
             .skip_taskbar(true)
             .resizable(false)
             .focused(false)
+            .visible(false)
             .inner_size(360.0, 110.0)
             .position(16.0, 38.0)
             .additional_browser_args(BROWSER_ARGS)
@@ -319,6 +336,7 @@ pub fn run() {
             .skip_taskbar(true)
             .resizable(false)
             .focused(false)
+            .visible(false)
             .inner_size(248.0, 276.0)
             .position(1016.0, 38.0)
             .additional_browser_args(BROWSER_ARGS)
@@ -339,6 +357,7 @@ pub fn run() {
 
             let initial_prefs = load_overlay_prefs(app.handle());
             apply_overlay_prefs(app.handle(), &initial_prefs);
+            spawn_game_visibility_watcher(app.handle().clone());
             spawn_periodic_update_checker(app.handle().clone());
 
             WebviewWindowBuilder::new(app, "main", WebviewUrl::External(companion_url))

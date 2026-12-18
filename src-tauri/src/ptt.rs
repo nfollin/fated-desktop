@@ -508,7 +508,7 @@ fn is_vk_down(_vk: u16) -> bool {
 }
 
 #[cfg(windows)]
-fn is_the_isle_foreground() -> bool {
+pub(crate) fn is_the_isle_foreground() -> bool {
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
     use windows_sys::Win32::System::Threading::{
         OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -553,7 +553,7 @@ fn is_the_isle_foreground() -> bool {
 }
 
 #[cfg(not(windows))]
-fn is_the_isle_foreground() -> bool {
+pub(crate) fn is_the_isle_foreground() -> bool {
     false
 }
 

@@ -190,9 +190,19 @@ fn save_overlay_prefs(app: &AppHandle, prefs: &OverlayPrefs) {
     }
 }
 
+pub fn effective_overlay_visibility(prefs: &OverlayPrefs, game_open: bool) -> (bool, bool) {
+    if !game_open || !prefs.visible {
+        return (false, false);
+    }
+    (prefs.voice_status || prefs.notices, prefs.map)
+}
+
 pub fn apply_overlay_prefs(app: &AppHandle, prefs: &OverlayPrefs) {
-    let voice_visible = prefs.visible && (prefs.voice_status || prefs.notices);
-    let map_visible = prefs.visible && prefs.map;
+    let game_open = app
+        .try_state::<TrayState>()
+        .map(|t| t.is_game_foreground())
+        .unwrap_or_else(crate::ptt::is_the_isle_foreground);
+    let (voice_visible, map_visible) = effective_overlay_visibility(prefs, game_open);
     let align = if prefs.corner.ends_with("right") {
         "right"
     } else {
@@ -286,6 +296,7 @@ pub fn apply_overlay_prefs(app: &AppHandle, prefs: &OverlayPrefs) {
 pub struct TrayState {
     connected: AtomicBool,
     quitting: AtomicBool,
+    game_foreground: AtomicBool,
     prefs: Mutex<OverlayPrefs>,
     voice_state: Mutex<VoiceStatePayload>,
     map_state: Mutex<OverlayMapStatePayload>,
@@ -412,6 +423,20 @@ impl TrayState {
 
     pub fn is_quitting(&self) -> bool {
         self.quitting.load(Ordering::Relaxed)
+    }
+
+    pub fn is_game_foreground(&self) -> bool {
+        self.game_foreground.load(Ordering::Relaxed)
+    }
+
+    pub fn set_game_foreground(&self, app: &AppHandle, foreground: bool) -> bool {
+        let prev = self.game_foreground.swap(foreground, Ordering::Relaxed);
+        if prev != foreground {
+            apply_overlay_prefs(app, &self.current_prefs());
+            true
+        } else {
+            false
+        }
     }
 
     fn sync_menu_checks(&self, prefs: &OverlayPrefs) {
@@ -694,6 +719,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayState> {
     Ok(TrayState {
         connected: AtomicBool::new(false),
         quitting: AtomicBool::new(false),
+        game_foreground: AtomicBool::new(crate::ptt::is_the_isle_foreground()),
         prefs: Mutex::new(initial_prefs),
         voice_state: Mutex::new(VoiceStatePayload::default()),
         map_state: Mutex::new(OverlayMapStatePayload::default()),
@@ -760,5 +786,46 @@ mod tests {
         assert_eq!(step_zoom_value(11.0, true), 11.0);
         assert_eq!(step_zoom_value(3.5, false), 2.25);
         assert_eq!(step_zoom_value(1.5, false), 1.5);
+    }
+
+    #[test]
+    fn gates_overlay_visibility_on_the_isle_foreground_state() {
+        let prefs = OverlayPrefs::default();
+        assert_eq!(effective_overlay_visibility(&prefs, false), (false, false));
+        assert_eq!(effective_overlay_visibility(&prefs, true), (true, true));
+
+        let hidden = OverlayPrefs {
+            visible: false,
+            ..OverlayPrefs::default()
+        };
+        assert_eq!(effective_overlay_visibility(&hidden, true), (false, false));
+
+        let voice_off_notices_on = OverlayPrefs {
+            visible: true,
+            voice_status: false,
+            notices: true,
+            map: false,
+            ..OverlayPrefs::default()
+        };
+        assert_eq!(
+            effective_overlay_visibility(&voice_off_notices_on, true),
+            (true, false)
+        );
+        assert_eq!(
+            effective_overlay_visibility(&voice_off_notices_on, false),
+            (false, false)
+        );
+
+        let all_elements_off = OverlayPrefs {
+            visible: true,
+            voice_status: false,
+            notices: false,
+            map: false,
+            ..OverlayPrefs::default()
+        };
+        assert_eq!(
+            effective_overlay_visibility(&all_elements_off, true),
+            (false, false)
+        );
     }
 }
