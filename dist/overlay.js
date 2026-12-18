@@ -1,6 +1,7 @@
 const wrap = document.getElementById('wrap');
 const hud = document.getElementById('hud');
 const label = document.getElementById('label');
+const updateBadge = document.getElementById('update-badge');
 const noticeEl = document.getElementById('notice');
 let noticeClearTimer = null;
 let noticeTickTimer = null;
@@ -88,6 +89,16 @@ function applyConfig(cfg) {
   }
 }
 
+function applyUpdate(u) {
+  if (!updateBadge) return;
+  const needs = Boolean(u && u.needsUpdate);
+  updateBadge.hidden = !needs;
+  if (needs) {
+    const ver = typeof u.latestVersion === 'string' && u.latestVersion ? ` · v${u.latestVersion}` : '';
+    updateBadge.textContent = `NEEDS UPDATE${ver}`;
+  }
+}
+
 if (window.__TAURI__?.event?.listen) {
   window.__TAURI__.event.listen('voice-overlay-state', ev => applyState(ev?.payload));
   window.__TAURI__.event.listen('voice-overlay-notice', ev => applyNotice(ev?.payload));
@@ -95,4 +106,5 @@ if (window.__TAURI__?.event?.listen) {
     if (wrap) wrap.classList.toggle('align-right', ev?.payload === 'right');
   });
   window.__TAURI__.event.listen('voice-overlay-config', ev => applyConfig(ev?.payload));
+  window.__TAURI__.event.listen('voice-overlay-update', ev => applyUpdate(ev?.payload));
 }

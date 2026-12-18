@@ -17,6 +17,9 @@
     "allow-get-overlay-prefs",
     "allow-set-overlay-prefs",
     "allow-set-overlay-map-state",
+    "allow-check-desktop-update",
+    "allow-set-overlay-update-state",
+    "allow-install-desktop-update",
     "allow-get-desktop-info"
   ]
 }

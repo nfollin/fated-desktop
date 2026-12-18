@@ -3,6 +3,7 @@ use url::Url;
 pub const COMPANION_URL: &str = "https://fated.laserfate.com";
 const COMPANION_HOST: &str = "fated.laserfate.com";
 const STEAM_OPENID_HOSTS: [&str; 2] = ["steamcommunity.com", "login.steampowered.com"];
+pub const INSTALLER_PATH: &str = "/downloads/TheFated-Setup.exe";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NavigationDecision {
@@ -97,6 +98,37 @@ pub fn classify_navigation(url: &Url) -> NavigationDecision {
     } else {
         NavigationDecision::OpenExternal
     }
+}
+
+pub fn parse_semver_triple(raw: &str) -> Option<(u64, u64, u64)> {
+    let core = raw.trim().split('-').next()?.trim();
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts.next()?.parse::<u64>().ok()?;
+    let patch = parts.next()?.parse::<u64>().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((major, minor, patch))
+}
+
+pub fn is_newer_semver(latest: &str, current: &str) -> bool {
+    match (parse_semver_triple(latest), parse_semver_triple(current)) {
+        (Some(a), Some(b)) => a > b,
+        _ => false,
+    }
+}
+
+pub fn is_valid_sha256_hex(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    trimmed.len() == 64 && trimmed.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+pub fn is_allowed_installer_url(url: &Url) -> bool {
+    is_companion_origin(url)
+        && url.path() == INSTALLER_PATH
+        && url.query().is_none()
+        && url.fragment().is_none()
 }
 
 #[cfg(test)]
@@ -219,5 +251,34 @@ mod tests {
         );
         let long = "a".repeat(200);
         assert_eq!(sanitize_overlay_notice_text(&long).chars().count(), 160);
+    }
+
+    #[test]
+    fn compares_semver_and_validates_installer_url_and_sha256() {
+        assert!(is_newer_semver("0.1.1", "0.1.0"));
+        assert!(is_newer_semver("0.2.0", "0.1.9"));
+        assert!(!is_newer_semver("0.1.1", "0.1.1"));
+        assert!(!is_newer_semver("0.1.0", "0.1.1"));
+        assert!(!is_newer_semver("invalid", "0.1.0"));
+
+        assert!(is_valid_sha256_hex(&"a1".repeat(32)));
+        assert!(!is_valid_sha256_hex("abc"));
+        assert!(!is_valid_sha256_hex(&"g1".repeat(32)));
+
+        assert!(is_allowed_installer_url(
+            &Url::parse("https://fated.laserfate.com/downloads/TheFated-Setup.exe").unwrap()
+        ));
+        for bad in [
+            "http://fated.laserfate.com/downloads/TheFated-Setup.exe",
+            "https://fated.laserfate.com/downloads/Other.exe",
+            "https://fated.laserfate.com/downloads/TheFated-Setup.exe?foo=1",
+            "https://evil.example/downloads/TheFated-Setup.exe",
+            "https://fated.laserfate.com:8443/downloads/TheFated-Setup.exe",
+        ] {
+            assert!(
+                !is_allowed_installer_url(&Url::parse(bad).unwrap()),
+                "expected {bad} to be rejected"
+            );
+        }
     }
 }

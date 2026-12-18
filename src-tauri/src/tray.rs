@@ -74,6 +74,13 @@ pub struct MapOverlayConfigPayload {
     pub zoom_out_key: String,
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize, Default, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct OverlayUpdatePayload {
+    pub needs_update: bool,
+    pub latest_version: Option<String>,
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct OverlayPrefs {
@@ -278,6 +285,7 @@ pub struct TrayState {
     prefs: Mutex<OverlayPrefs>,
     voice_state: Mutex<VoiceStatePayload>,
     map_state: Mutex<OverlayMapStatePayload>,
+    update_info: Mutex<OverlayUpdatePayload>,
     toggle_mute_item: MenuItem<tauri::Wry>,
     toggle_deafen_item: MenuItem<tauri::Wry>,
     leave_voice_item: MenuItem<tauri::Wry>,
@@ -286,10 +294,33 @@ pub struct TrayState {
     notices_item: CheckMenuItem<tauri::Wry>,
     map_item: CheckMenuItem<tauri::Wry>,
     corner_items: [(&'static str, CheckMenuItem<tauri::Wry>); 4],
+    update_item: MenuItem<tauri::Wry>,
     tray: TrayIcon<tauri::Wry>,
 }
 
 impl TrayState {
+    fn refresh_tooltip(&self, state: &VoiceStatePayload, update: &OverlayUpdatePayload) {
+        let base = if !state.connected {
+            "The Fated"
+        } else if state.deafened {
+            "The Fated · Voice deafened"
+        } else if state.muted {
+            "The Fated · Voice muted"
+        } else {
+            "The Fated · Voice connected"
+        };
+        let tooltip = if update.needs_update {
+            if let Some(v) = update.latest_version.as_deref() {
+                format!("{base} · Needs update (v{v})")
+            } else {
+                format!("{base} · Needs update")
+            }
+        } else {
+            base.to_string()
+        };
+        let _ = self.tray.set_tooltip(Some(&tooltip));
+    }
+
     pub fn set_voice_state(&self, state: &VoiceStatePayload) {
         {
             let mut guard = self.voice_state.lock().expect("voice state lock poisoned");
@@ -300,16 +331,48 @@ impl TrayState {
         let _ = self.toggle_deafen_item.set_enabled(state.connected);
         let _ = self.leave_voice_item.set_enabled(state.connected);
 
-        let tooltip = if !state.connected {
-            "The Fated"
-        } else if state.deafened {
-            "The Fated · Voice deafened"
-        } else if state.muted {
-            "The Fated · Voice muted"
-        } else {
-            "The Fated · Voice connected"
+        let update = self.current_update_info();
+        self.refresh_tooltip(state, &update);
+    }
+
+    pub fn set_update_info(
+        &self,
+        app: &AppHandle,
+        needs_update: bool,
+        latest_version: Option<String>,
+    ) {
+        let clean_ver = latest_version
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty() && crate::security::parse_semver_triple(v).is_some());
+        let next = OverlayUpdatePayload {
+            needs_update,
+            latest_version: clean_ver,
         };
-        let _ = self.tray.set_tooltip(Some(tooltip));
+        {
+            let mut guard = self.update_info.lock().expect("update info lock poisoned");
+            *guard = next.clone();
+        }
+        if next.needs_update {
+            let label = match next.latest_version.as_deref() {
+                Some(v) => format!("Needs Update — Reinstall v{v}"),
+                None => "Needs Update — Reinstall".to_string(),
+            };
+            let _ = self.update_item.set_text(label);
+            let _ = self.update_item.set_enabled(true);
+        } else {
+            let _ = self.update_item.set_text("Up to Date");
+            let _ = self.update_item.set_enabled(false);
+        }
+        let voice = self.current_voice_state();
+        self.refresh_tooltip(&voice, &next);
+        let _ = app.emit_to("overlay", "voice-overlay-update", &next);
+    }
+
+    pub fn current_update_info(&self) -> OverlayUpdatePayload {
+        self.update_info
+            .lock()
+            .expect("update info lock poisoned")
+            .clone()
     }
 
     pub fn current_voice_state(&self) -> VoiceStatePayload {
@@ -501,6 +564,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayState> {
         &[&corner_tl, &corner_tr, &corner_bl, &corner_br],
     )?;
     let separator = PredefinedMenuItem::separator(app)?;
+    let update_item = MenuItem::with_id(app, "update_install", "Up to Date", false, None::<&str>)?;
     let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
 
     let menu = Menu::with_items(
@@ -514,6 +578,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayState> {
             &elements_menu,
             &corner_menu,
             &separator,
+            &update_item,
             &quit_item,
         ],
     )?;
@@ -591,6 +656,12 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayState> {
                     tray.set_overlay_corner(app, "bottom-right");
                 }
             }
+            "update_install" => {
+                let handle = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = crate::updater::install_update(handle).await;
+                });
+            }
             "quit" => {
                 if let Some(state) = app.try_state::<TrayState>() {
                     state.mark_quitting();
@@ -622,6 +693,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayState> {
         prefs: Mutex::new(initial_prefs),
         voice_state: Mutex::new(VoiceStatePayload::default()),
         map_state: Mutex::new(OverlayMapStatePayload::default()),
+        update_info: Mutex::new(OverlayUpdatePayload::default()),
         toggle_mute_item,
         toggle_deafen_item,
         leave_voice_item,
@@ -635,6 +707,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayState> {
             ("bottom-left", corner_bl),
             ("bottom-right", corner_br),
         ],
+        update_item,
         tray,
     })
 }

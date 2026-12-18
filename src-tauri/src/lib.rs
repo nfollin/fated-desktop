@@ -1,6 +1,7 @@
 mod ptt;
 mod security;
 mod tray;
+mod updater;
 
 use ptt::{PttConfig, PttController, SUPPORTED_PTT_KEYS};
 use security::{
@@ -13,7 +14,11 @@ use tauri::{Emitter, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_opener::OpenerExt;
 use tray::{
     apply_overlay_prefs, load_overlay_prefs, setup_tray, show_main_window, OverlayMapStatePayload,
-    OverlayPrefs, TrayState, VoiceStatePayload,
+    OverlayPrefs, OverlayUpdatePayload, TrayState, VoiceStatePayload,
+};
+use updater::{
+    check_update_once, install_update, spawn_periodic_update_checker, UpdateStatusPayload,
+    UpdaterState,
 };
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -191,6 +196,45 @@ fn get_desktop_info(webview: tauri::Webview) -> Result<DesktopInfo, String> {
     })
 }
 
+#[tauri::command]
+async fn check_desktop_update(
+    app: tauri::AppHandle,
+    webview: tauri::Webview,
+) -> Result<UpdateStatusPayload, String> {
+    let url = webview.url().map_err(|err| err.to_string())?;
+    if !is_companion_origin(&url) {
+        return Err("forbidden_origin".to_string());
+    }
+    check_update_once(&app).await
+}
+
+#[tauri::command]
+fn set_overlay_update_state(
+    app: tauri::AppHandle,
+    webview: tauri::Webview,
+    tray: tauri::State<'_, TrayState>,
+    state: OverlayUpdatePayload,
+) -> Result<(), String> {
+    let url = webview.url().map_err(|err| err.to_string())?;
+    if !is_companion_origin(&url) {
+        return Err("forbidden_origin".to_string());
+    }
+    tray.set_update_info(&app, state.needs_update, state.latest_version);
+    Ok(())
+}
+
+#[tauri::command]
+async fn install_desktop_update(
+    app: tauri::AppHandle,
+    webview: tauri::Webview,
+) -> Result<(), String> {
+    let url = webview.url().map_err(|err| err.to_string())?;
+    if !is_companion_origin(&url) {
+        return Err("forbidden_origin".to_string());
+    }
+    install_update(app).await
+}
+
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -208,11 +252,15 @@ pub fn run() {
             get_overlay_prefs,
             set_overlay_prefs,
             set_overlay_map_state,
+            check_desktop_update,
+            set_overlay_update_state,
+            install_desktop_update,
             get_desktop_info
         ])
         .setup(|app| {
             let tray_state = setup_tray(app.handle())?;
             app.manage(tray_state);
+            app.manage(UpdaterState::default());
 
             let ptt_controller = PttController::spawn(app.handle().clone());
             app.manage(ptt_controller);
@@ -238,7 +286,7 @@ pub fn run() {
             .skip_taskbar(true)
             .resizable(false)
             .focused(false)
-            .inner_size(360.0, 84.0)
+            .inner_size(360.0, 110.0)
             .position(16.0, 38.0)
             .additional_browser_args(BROWSER_ARGS)
             .on_page_load(|webview, payload| {
@@ -248,6 +296,7 @@ pub fn run() {
                         let prefs = tray.current_prefs();
                         apply_overlay_prefs(app, &prefs);
                         let _ = app.emit_to("overlay", "voice-overlay-state", &tray.current_voice_state());
+                        let _ = app.emit_to("overlay", "voice-overlay-update", &tray.current_update_info());
                     }
                 }
             })
@@ -290,6 +339,7 @@ pub fn run() {
 
             let initial_prefs = load_overlay_prefs(app.handle());
             apply_overlay_prefs(app.handle(), &initial_prefs);
+            spawn_periodic_update_checker(app.handle().clone());
 
             WebviewWindowBuilder::new(app, "main", WebviewUrl::External(companion_url))
                 .title("The Fated")
