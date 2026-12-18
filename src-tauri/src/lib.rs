@@ -3,12 +3,24 @@ mod security;
 mod tray;
 
 use ptt::{PttConfig, PttController, SUPPORTED_PTT_KEYS};
-use security::{classify_navigation, is_companion_origin, is_microphone_allowed, NavigationDecision, COMPANION_URL};
-use serde::Serialize;
+use security::{
+    classify_navigation, is_allowed_overlay_notice_kind, is_companion_origin,
+    is_microphone_allowed, sanitize_overlay_notice_text, NavigationDecision, COMPANION_URL,
+};
+use serde::{Deserialize, Serialize};
 use tauri::webview::{NewWindowResponse, PageLoadEvent};
 use tauri::{Emitter, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_opener::OpenerExt;
 use tray::{setup_tray, show_main_window, TrayState, VoiceStatePayload};
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OverlayNoticePayload {
+    pub kind: String,
+    pub text: String,
+    #[serde(alias = "expiresInMs")]
+    pub expires_in_ms: Option<u64>,
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -50,6 +62,40 @@ fn set_voice_state(
 }
 
 #[tauri::command]
+fn set_overlay_notice(
+    app: tauri::AppHandle,
+    webview: tauri::Webview,
+    payload: OverlayNoticePayload,
+) -> Result<(), String> {
+    if !webview
+        .url()
+        .ok()
+        .is_some_and(|u| is_companion_origin(&u))
+    {
+        return Err("forbidden_origin".into());
+    }
+    if !is_allowed_overlay_notice_kind(&payload.kind) {
+        return Err("invalid_notice_kind".into());
+    }
+    let text = sanitize_overlay_notice_text(&payload.text);
+    let expires_in_ms = if payload.kind == "clear" {
+        0
+    } else {
+        payload.expires_in_ms.unwrap_or(15_000).min(65_000)
+    };
+    let _ = app.emit_to(
+        "overlay",
+        "voice-overlay-notice",
+        OverlayNoticePayload {
+            kind: payload.kind,
+            text,
+            expires_in_ms: Some(expires_in_ms),
+        },
+    );
+    Ok(())
+}
+
+#[tauri::command]
 fn get_desktop_info(webview: tauri::Webview) -> Result<DesktopInfo, String> {
     let url = webview.url().map_err(|err| err.to_string())?;
     if !is_companion_origin(&url) {
@@ -75,6 +121,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             set_ptt_config,
             set_voice_state,
+            set_overlay_notice,
             get_desktop_info
         ])
         .setup(|app| {
@@ -100,7 +147,7 @@ pub fn run() {
             .skip_taskbar(true)
             .resizable(false)
             .focused(false)
-            .inner_size(210.0, 38.0)
+            .inner_size(360.0, 80.0)
             .position(16.0, 38.0)
             .build()
             {
@@ -164,6 +211,15 @@ pub fn run() {
                                 "overlay",
                                 "voice-overlay-state",
                                 &VoiceStatePayload::default(),
+                            );
+                            let _ = app.emit_to(
+                                "overlay",
+                                "voice-overlay-notice",
+                                OverlayNoticePayload {
+                                    kind: "clear".into(),
+                                    text: String::new(),
+                                    expires_in_ms: Some(0),
+                                },
                             );
                         }
                     }
