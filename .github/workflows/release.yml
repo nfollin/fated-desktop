@@ -1,4 +1,4 @@
-name: Build and Release Windows MSI
+name: Build and Release Windows NSIS
 
 on:
   push:
@@ -140,8 +140,8 @@ jobs:
       - name: Run Rust unit tests
         run: cargo test --manifest-path src-tauri/Cargo.toml
 
-      - name: Build Windows MSI installer
-        run: npm run tauri build -- --bundles msi
+      - name: Build Windows NSIS installer
+        run: npm run tauri build -- --bundles nsis
 
       - name: Stage release artifacts and metadata
         shell: pwsh
@@ -149,18 +149,18 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $tauriConf = Get-Content -Path 'src-tauri/tauri.conf.json' -Raw | ConvertFrom-Json
           $version = $tauriConf.version
-          $msi = Get-ChildItem -Path 'src-tauri/target/release/bundle/msi' -Filter '*.msi' | Select-Object -First 1
-          if (-not $msi) {
-            throw 'Expected MSI installer in src-tauri/target/release/bundle/msi'
+          $exe = Get-ChildItem -Path 'src-tauri/target/release/bundle/nsis' -Filter '*.exe' | Select-Object -First 1
+          if (-not $exe) {
+            throw 'Expected NSIS installer in src-tauri/target/release/bundle/nsis'
           }
 
           New-Item -ItemType Directory -Force -Path 'dist-release' | Out-Null
-          $assetName = "TheFated-$version-x64.msi"
-          $destMsi = Join-Path 'dist-release' $assetName
-          Copy-Item -Path $msi.FullName -Destination $destMsi -Force
+          $assetName = "TheFated-$version-x64-setup.exe"
+          $destExe = Join-Path 'dist-release' $assetName
+          Copy-Item -Path $exe.FullName -Destination $destExe -Force
 
-          $hash = (Get-FileHash -Path $destMsi -Algorithm SHA256).Hash.ToLowerInvariant()
-          $size = (Get-Item -Path $destMsi).Length
+          $hash = (Get-FileHash -Path $destExe -Algorithm SHA256).Hash.ToLowerInvariant()
+          $size = (Get-Item -Path $destExe).Length
           $tag = if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME) { $env:GITHUB_REF_NAME } else { "v$version" }
           $downloadUrl = "https://github.com/$($env:GITHUB_REPOSITORY)/releases/download/$tag/$assetName"
 
@@ -208,10 +208,10 @@ jobs:
           fi
           (cd dist-release && sha256sum -c SHA256SUMS.txt)
 
-      - name: Attest MSI build provenance
+      - name: Attest NSIS build provenance
         uses: actions/attest-build-provenance@v4
         with:
-          subject-path: 'dist-release/*.msi'
+          subject-path: 'dist-release/*.exe'
 
       - name: Publish GitHub Release
         env:
