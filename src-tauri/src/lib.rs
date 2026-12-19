@@ -166,6 +166,56 @@ fn set_overlay_prefs(
     Ok(tray.set_prefs(&app, prefs, false))
 }
 
+pub(crate) const BROWSER_ARGS: &str =
+    "--disable-features=msWebOOUI,msPdfOOUI --disable-background-timer-throttling";
+
+pub(crate) fn show_or_open_map_popout(app: &tauri::AppHandle) -> Result<(), String> {
+    if let Some(window) = app.get_webview_window("map-popout") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+        return Ok(());
+    }
+    let map_url: url::Url = format!("{COMPANION_URL}/map?popout=1")
+        .parse()
+        .map_err(|err: url::ParseError| err.to_string())?;
+    let nav_handle = app.clone();
+    let new_window_handle = app.clone();
+    WebviewWindowBuilder::new(app, "map-popout", WebviewUrl::External(map_url))
+        .title("Gateway Map · The Fated")
+        .inner_size(960.0, 820.0)
+        .min_inner_size(420.0, 420.0)
+        .additional_browser_args(BROWSER_ARGS)
+        .on_navigation(move |url| match classify_navigation(url) {
+            NavigationDecision::AllowInApp => true,
+            NavigationDecision::OpenExternal => {
+                let _ = nav_handle.opener().open_url(url.as_str(), None::<&str>);
+                false
+            }
+            NavigationDecision::Block => false,
+        })
+        .on_new_window(move |url, _features| {
+            if matches!(classify_navigation(&url), NavigationDecision::OpenExternal) {
+                let _ = new_window_handle
+                    .opener()
+                    .open_url(url.as_str(), None::<&str>);
+            }
+            NewWindowResponse::Deny
+        })
+        .build()
+        .map_err(|err| err.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+fn open_map_popout(app: tauri::AppHandle, webview: tauri::Webview) -> Result<(), String> {
+    let url = webview.url().map_err(|err| err.to_string())?;
+    if !is_companion_origin(&url) {
+        return Err("forbidden_origin".to_string());
+    }
+    show_or_open_map_popout(&app)
+}
+
 #[tauri::command]
 fn set_overlay_map_state(
     app: tauri::AppHandle,
@@ -268,6 +318,7 @@ pub fn run() {
             get_overlay_prefs,
             set_overlay_prefs,
             set_overlay_map_state,
+            open_map_popout,
             check_desktop_update,
             set_overlay_update_state,
             install_desktop_update,
@@ -284,9 +335,6 @@ pub fn run() {
             let companion_url: url::Url = COMPANION_URL.parse()?;
             let nav_handle = app.handle().clone();
             let new_window_handle = app.handle().clone();
-
-            const BROWSER_ARGS: &str =
-                "--disable-features=msWebOOUI,msPdfOOUI --disable-background-timer-throttling";
 
             if let Ok(overlay) = WebviewWindowBuilder::new(
                 app,

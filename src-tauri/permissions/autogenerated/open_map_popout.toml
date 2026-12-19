@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-open-map-popout"
+description = "Enables the open_map_popout command without any pre-configured scope."
+commands.allow = ["open_map_popout"]
+
+[[permission]]
+identifier = "deny-open-map-popout"
+description = "Denies the open_map_popout command without any pre-configured scope."
+commands.deny = ["open_map_popout"]

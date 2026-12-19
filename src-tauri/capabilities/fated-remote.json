@@ -17,6 +17,7 @@
     "allow-get-overlay-prefs",
     "allow-set-overlay-prefs",
     "allow-set-overlay-map-state",
+    "allow-open-map-popout",
     "allow-check-desktop-update",
     "allow-set-overlay-update-state",
     "allow-install-desktop-update",
