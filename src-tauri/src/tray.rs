@@ -94,6 +94,7 @@ pub struct OverlayPrefs {
     pub map_zoom: f64,
     pub zoom_in_key: String,
     pub zoom_out_key: String,
+    pub close_behavior: String,
 }
 
 impl Default for OverlayPrefs {
@@ -108,6 +109,7 @@ impl Default for OverlayPrefs {
             map_zoom: 3.5,
             zoom_in_key: "Equal".to_string(),
             zoom_out_key: "Minus".to_string(),
+            close_behavior: "tray".to_string(),
         }
     }
 }
@@ -138,7 +140,27 @@ impl OverlayPrefs {
                 "Minus".to_string()
             };
         }
+        if !matches!(self.close_behavior.as_str(), "tray" | "exit") {
+            self.close_behavior = "tray".to_string();
+        }
         self
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MainCloseAction {
+    AllowClose,
+    HideToTray,
+    ExitApp,
+}
+
+pub fn decide_main_close_action(close_behavior: &str, is_quitting: bool) -> MainCloseAction {
+    if is_quitting {
+        MainCloseAction::AllowClose
+    } else if close_behavior == "exit" {
+        MainCloseAction::ExitApp
+    } else {
+        MainCloseAction::HideToTray
     }
 }
 
@@ -309,6 +331,7 @@ pub struct TrayState {
     notices_item: CheckMenuItem<tauri::Wry>,
     map_item: CheckMenuItem<tauri::Wry>,
     corner_items: [(&'static str, CheckMenuItem<tauri::Wry>); 4],
+    close_behavior_items: [(&'static str, CheckMenuItem<tauri::Wry>); 2],
     update_item: MenuItem<tauri::Wry>,
     tray: TrayIcon<tauri::Wry>,
 }
@@ -447,6 +470,9 @@ impl TrayState {
         for (id, item) in &self.corner_items {
             let _ = item.set_checked(*id == prefs.corner);
         }
+        for (id, item) in &self.close_behavior_items {
+            let _ = item.set_checked(*id == prefs.close_behavior);
+        }
     }
 
     pub fn set_prefs(&self, app: &AppHandle, next: OverlayPrefs, emit_main: bool) -> OverlayPrefs {
@@ -497,12 +523,22 @@ impl TrayState {
         next.corner = corner.to_string();
         self.set_prefs(app, next, true);
     }
+
+    pub fn set_close_behavior(&self, app: &AppHandle, behavior: &str) {
+        let mut next = self.current_prefs();
+        next.close_behavior = behavior.to_string();
+        self.set_prefs(app, next, true);
+    }
 }
 
 pub fn show_main_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
-        let _ = window.unminimize();
         let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    } else if let Ok(window) = crate::create_main_window(app) {
+        let _ = window.show();
+        let _ = window.unminimize();
         let _ = window.set_focus();
     }
 }
@@ -594,6 +630,28 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayState> {
         true,
         &[&corner_tl, &corner_tr, &corner_bl, &corner_br],
     )?;
+    let close_to_tray = CheckMenuItem::with_id(
+        app,
+        "close_to_tray",
+        "Minimize to Tray",
+        true,
+        initial_prefs.close_behavior == "tray",
+        None::<&str>,
+    )?;
+    let close_to_exit = CheckMenuItem::with_id(
+        app,
+        "close_to_exit",
+        "Exit App",
+        true,
+        initial_prefs.close_behavior == "exit",
+        None::<&str>,
+    )?;
+    let close_behavior_menu = Submenu::with_items(
+        app,
+        "When Closing Window",
+        true,
+        &[&close_to_tray, &close_to_exit],
+    )?;
     let separator = PredefinedMenuItem::separator(app)?;
     let update_item = MenuItem::with_id(app, "update_install", "Up to Date", false, None::<&str>)?;
     let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
@@ -609,6 +667,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayState> {
             &show_overlay_item,
             &elements_menu,
             &corner_menu,
+            &close_behavior_menu,
             &separator,
             &update_item,
             &quit_item,
@@ -691,6 +750,16 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayState> {
                     tray.set_overlay_corner(app, "bottom-right");
                 }
             }
+            "close_to_tray" => {
+                if let Some(tray) = app.try_state::<TrayState>() {
+                    tray.set_close_behavior(app, "tray");
+                }
+            }
+            "close_to_exit" => {
+                if let Some(tray) = app.try_state::<TrayState>() {
+                    tray.set_close_behavior(app, "exit");
+                }
+            }
             "update_install" => {
                 let handle = app.clone();
                 tauri::async_runtime::spawn(async move {
@@ -705,15 +774,19 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayState> {
             }
             _ => {}
         })
-        .on_tray_icon_event(|tray, event| {
-            if let TrayIconEvent::Click {
+        .on_tray_icon_event(|tray, event| match event {
+            TrayIconEvent::Click {
                 button: MouseButton::Left,
                 button_state: MouseButtonState::Up,
                 ..
-            } = event
-            {
+            }
+            | TrayIconEvent::DoubleClick {
+                button: MouseButton::Left,
+                ..
+            } => {
                 show_main_window(tray.app_handle());
             }
+            _ => {}
         });
 
     if let Some(icon) = app.default_window_icon().cloned() {
@@ -743,6 +816,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayState> {
             ("bottom-left", corner_bl),
             ("bottom-right", corner_br),
         ],
+        close_behavior_items: [("tray", close_to_tray), ("exit", close_to_exit)],
         update_item,
         tray,
     })
@@ -766,6 +840,7 @@ mod tests {
         assert_eq!(sanitized.map_zoom, 3.5);
         assert_eq!(sanitized.zoom_in_key, "Equal");
         assert_eq!(sanitized.zoom_out_key, "Minus");
+        assert_eq!(sanitized.close_behavior, "tray");
 
         let invalid = OverlayPrefs {
             visible: true,
@@ -777,12 +852,45 @@ mod tests {
             map_zoom: 999.0,
             zoom_in_key: "Enter".into(),
             zoom_out_key: "Equal".into(),
+            close_behavior: "hibernate".into(),
         }
         .sanitized();
         assert_eq!(invalid.corner, "top-left");
         assert_eq!(invalid.map_zoom, 12.0);
         assert_eq!(invalid.zoom_in_key, "Equal");
         assert_eq!(invalid.zoom_out_key, "Minus");
+        assert_eq!(invalid.close_behavior, "tray");
+
+        let exit_pref = OverlayPrefs {
+            close_behavior: "exit".into(),
+            ..OverlayPrefs::default()
+        }
+        .sanitized();
+        assert_eq!(exit_pref.close_behavior, "exit");
+    }
+
+    #[test]
+    fn decides_main_close_action_from_pref_and_quit_state() {
+        assert_eq!(
+            decide_main_close_action("tray", false),
+            MainCloseAction::HideToTray
+        );
+        assert_eq!(
+            decide_main_close_action("exit", false),
+            MainCloseAction::ExitApp
+        );
+        assert_eq!(
+            decide_main_close_action("invalid", false),
+            MainCloseAction::HideToTray
+        );
+        assert_eq!(
+            decide_main_close_action("tray", true),
+            MainCloseAction::AllowClose
+        );
+        assert_eq!(
+            decide_main_close_action("exit", true),
+            MainCloseAction::AllowClose
+        );
     }
 
     #[test]

@@ -301,6 +301,99 @@ fn spawn_game_visibility_watcher(app: tauri::AppHandle) {
     });
 }
 
+pub(crate) fn create_main_window(app: &tauri::AppHandle) -> tauri::Result<tauri::WebviewWindow> {
+    let companion_url: url::Url = COMPANION_URL
+        .parse()
+        .map_err(|err: url::ParseError| tauri::Error::Anyhow(err.into()))?;
+    let nav_handle = app.clone();
+    let new_window_handle = app.clone();
+
+    WebviewWindowBuilder::new(app, "main", WebviewUrl::External(companion_url))
+        .title("The Fated")
+        .inner_size(1280.0, 860.0)
+        .min_inner_size(380.0, 640.0)
+        .additional_browser_args(BROWSER_ARGS)
+        .on_navigation(move |url| match classify_navigation(url) {
+            NavigationDecision::AllowInApp => true,
+            NavigationDecision::OpenExternal => {
+                let _ = nav_handle.opener().open_url(url.as_str(), None::<&str>);
+                false
+            }
+            NavigationDecision::Block => false,
+        })
+        .on_new_window(move |url, _features| match classify_navigation(&url) {
+            NavigationDecision::OpenExternal => {
+                let _ = new_window_handle
+                    .opener()
+                    .open_url(url.as_str(), None::<&str>);
+                NewWindowResponse::Deny
+            }
+            NavigationDecision::AllowInApp => {
+                if let Some(window) = new_window_handle.get_webview_window("main") {
+                    let _ = window.navigate(url);
+                }
+                NewWindowResponse::Deny
+            }
+            NavigationDecision::Block => NewWindowResponse::Deny,
+        })
+        .on_permission_request(|webview, kind| {
+            let allowed = webview
+                .url()
+                .is_ok_and(|url| is_microphone_allowed(&url))
+                && matches!(kind, tauri::webview::PermissionKind::Microphone);
+            if allowed {
+                tauri::webview::PermissionResponse::Allow
+            } else {
+                tauri::webview::PermissionResponse::Deny
+            }
+        })
+        .on_page_load(|webview, payload| {
+            if matches!(payload.event(), PageLoadEvent::Started) {
+                let url = payload.url();
+                let in_companion = is_companion_origin(url);
+                let on_voice = in_companion && url.path() == "/voice";
+                let top_on_voice = webview
+                    .url()
+                    .is_ok_and(|u| is_companion_origin(&u) && u.path() == "/voice");
+                if !on_voice && !top_on_voice {
+                    let app = webview.app_handle();
+                    if let Some(ptt) = app.try_state::<PttController>() {
+                        ptt.disarm(app);
+                    }
+                    if let Some(tray) = app.try_state::<TrayState>() {
+                        tray.set_voice_state(&VoiceStatePayload::default());
+                    }
+                    let _ = app.emit_to(
+                        "overlay",
+                        "voice-overlay-state",
+                        &VoiceStatePayload::default(),
+                    );
+                }
+                if !in_companion {
+                    let app = webview.app_handle();
+                    if let Some(tray) = app.try_state::<TrayState>() {
+                        tray.set_map_state(&OverlayMapStatePayload::default());
+                    }
+                    let _ = app.emit_to(
+                        "overlay",
+                        "voice-overlay-notice",
+                        OverlayNoticePayload {
+                            kind: "clear".into(),
+                            text: String::new(),
+                            expires_in_ms: Some(0),
+                        },
+                    );
+                    let _ = app.emit_to(
+                        "map-overlay",
+                        "map-overlay-state",
+                        &OverlayMapStatePayload::default(),
+                    );
+                }
+            }
+        })
+        .build()
+}
+
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -331,10 +424,6 @@ pub fn run() {
 
             let ptt_controller = PttController::spawn(app.handle().clone());
             app.manage(ptt_controller);
-
-            let companion_url: url::Url = COMPANION_URL.parse()?;
-            let nav_handle = app.handle().clone();
-            let new_window_handle = app.handle().clone();
 
             if let Ok(overlay) = WebviewWindowBuilder::new(
                 app,
@@ -408,90 +497,7 @@ pub fn run() {
             spawn_game_visibility_watcher(app.handle().clone());
             spawn_periodic_update_checker(app.handle().clone());
 
-            WebviewWindowBuilder::new(app, "main", WebviewUrl::External(companion_url))
-                .title("The Fated")
-                .inner_size(1280.0, 860.0)
-                .min_inner_size(380.0, 640.0)
-                .additional_browser_args(BROWSER_ARGS)
-                .on_navigation(move |url| match classify_navigation(url) {
-                    NavigationDecision::AllowInApp => true,
-                    NavigationDecision::OpenExternal => {
-                        let _ = nav_handle.opener().open_url(url.as_str(), None::<&str>);
-                        false
-                    }
-                    NavigationDecision::Block => false,
-                })
-                .on_new_window(move |url, _features| match classify_navigation(&url) {
-                    NavigationDecision::OpenExternal => {
-                        let _ = new_window_handle
-                            .opener()
-                            .open_url(url.as_str(), None::<&str>);
-                        NewWindowResponse::Deny
-                    }
-                    NavigationDecision::AllowInApp => {
-                        if let Some(window) = new_window_handle.get_webview_window("main") {
-                            let _ = window.navigate(url);
-                        }
-                        NewWindowResponse::Deny
-                    }
-                    NavigationDecision::Block => NewWindowResponse::Deny,
-                })
-                .on_permission_request(|webview, kind| {
-                    let allowed = webview
-                        .url()
-                        .is_ok_and(|url| is_microphone_allowed(&url))
-                        && matches!(kind, tauri::webview::PermissionKind::Microphone);
-                    if allowed {
-                        tauri::webview::PermissionResponse::Allow
-                    } else {
-                        tauri::webview::PermissionResponse::Deny
-                    }
-                })
-                .on_page_load(|webview, payload| {
-                    if matches!(payload.event(), PageLoadEvent::Started) {
-                        let url = payload.url();
-                        let in_companion = is_companion_origin(url);
-                        let on_voice = in_companion && url.path() == "/voice";
-                        let top_on_voice = webview
-                            .url()
-                            .is_ok_and(|u| is_companion_origin(&u) && u.path() == "/voice");
-                        if !on_voice && !top_on_voice {
-                            let app = webview.app_handle();
-                            if let Some(ptt) = app.try_state::<PttController>() {
-                                ptt.disarm(app);
-                            }
-                            if let Some(tray) = app.try_state::<TrayState>() {
-                                tray.set_voice_state(&VoiceStatePayload::default());
-                            }
-                            let _ = app.emit_to(
-                                "overlay",
-                                "voice-overlay-state",
-                                &VoiceStatePayload::default(),
-                            );
-                        }
-                        if !in_companion {
-                            let app = webview.app_handle();
-                            if let Some(tray) = app.try_state::<TrayState>() {
-                                tray.set_map_state(&OverlayMapStatePayload::default());
-                            }
-                            let _ = app.emit_to(
-                                "overlay",
-                                "voice-overlay-notice",
-                                OverlayNoticePayload {
-                                    kind: "clear".into(),
-                                    text: String::new(),
-                                    expires_in_ms: Some(0),
-                                },
-                            );
-                            let _ = app.emit_to(
-                                "map-overlay",
-                                "map-overlay-state",
-                                &OverlayMapStatePayload::default(),
-                            );
-                        }
-                    }
-                })
-                .build()?;
+            create_main_window(app.handle())?;
 
             Ok(())
         })
@@ -502,10 +508,21 @@ pub fn run() {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 let app = window.app_handle();
                 if let Some(tray) = app.try_state::<TrayState>() {
-                    if tray.is_voice_connected() && !tray.is_quitting() {
-                        api.prevent_close();
-                        let _ = window.hide();
+                    let prefs = tray.current_prefs();
+                    match tray::decide_main_close_action(&prefs.close_behavior, tray.is_quitting()) {
+                        tray::MainCloseAction::AllowClose => {}
+                        tray::MainCloseAction::HideToTray => {
+                            api.prevent_close();
+                            let _ = window.hide();
+                        }
+                        tray::MainCloseAction::ExitApp => {
+                            api.prevent_close();
+                            tray.mark_quitting();
+                            app.exit(0);
+                        }
                     }
+                } else {
+                    app.exit(0);
                 }
             }
         })
