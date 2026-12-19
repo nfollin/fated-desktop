@@ -548,6 +548,8 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayState> {
     let show_item = MenuItem::with_id(app, "show", "Show", true, None::<&str>)?;
     let popout_map_item =
         MenuItem::with_id(app, "popout_map", "Pop out Gateway map", true, None::<&str>)?;
+    let popout_voice_item =
+        MenuItem::with_id(app, "popout_voice", "Pop out Voice mixer", true, None::<&str>)?;
     let toggle_mute_item =
         MenuItem::with_id(app, "toggle_mute", "Toggle Mute", false, None::<&str>)?;
     let toggle_deafen_item =
@@ -661,6 +663,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayState> {
         &[
             &show_item,
             &popout_map_item,
+            &popout_voice_item,
             &toggle_mute_item,
             &toggle_deafen_item,
             &leave_voice_item,
@@ -682,6 +685,9 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayState> {
             "show" => show_main_window(app),
             "popout_map" => {
                 let _ = crate::show_or_open_map_popout(app);
+            }
+            "popout_voice" => {
+                let _ = crate::show_or_open_voice_popout(app);
             }
             "toggle_mute" => {
                 let _ = app.emit_to(

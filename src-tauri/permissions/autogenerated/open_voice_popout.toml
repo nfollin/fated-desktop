@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-open-voice-popout"
+description = "Enables the open_voice_popout command without any pre-configured scope."
+commands.allow = ["open_voice_popout"]
+
+[[permission]]
+identifier = "deny-open-voice-popout"
+description = "Denies the open_voice_popout command without any pre-configured scope."
+commands.deny = ["open_voice_popout"]

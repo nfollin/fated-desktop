@@ -8,6 +8,7 @@ fn main() {
             "set_overlay_prefs",
             "set_overlay_map_state",
             "open_map_popout",
+            "open_voice_popout",
             "check_desktop_update",
             "set_overlay_update_state",
             "install_desktop_update",
