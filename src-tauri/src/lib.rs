@@ -222,6 +222,70 @@ async fn open_map_popout(app: tauri::AppHandle, webview: tauri::Webview) -> Resu
     .map_err(|err| err.to_string())
 }
 
+pub(crate) fn show_or_open_voice_popout(app: &tauri::AppHandle) -> Result<(), String> {
+    if let Some(window) = app.get_webview_window("voice-popout") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+        return Ok(());
+    }
+    let voice_url: url::Url = format!("{COMPANION_URL}/voice?popout=1")
+        .parse()
+        .map_err(|err: url::ParseError| err.to_string())?;
+    let nav_handle = app.clone();
+    let new_window_handle = app.clone();
+    WebviewWindowBuilder::new(app, "voice-popout", WebviewUrl::External(voice_url))
+        .title("Voice Mixer · The Fated")
+        .inner_size(480.0, 560.0)
+        .min_inner_size(380.0, 420.0)
+        .additional_browser_args(BROWSER_ARGS)
+        .on_navigation(move |url| match classify_navigation(url) {
+            NavigationDecision::AllowInApp => true,
+            NavigationDecision::OpenExternal => {
+                let _ = nav_handle.opener().open_url(url.as_str(), None::<&str>);
+                false
+            }
+            NavigationDecision::Block => false,
+        })
+        .on_new_window(move |url, _features| {
+            if matches!(classify_navigation(&url), NavigationDecision::OpenExternal) {
+                let _ = new_window_handle
+                    .opener()
+                    .open_url(url.as_str(), None::<&str>);
+            }
+            NewWindowResponse::Deny
+        })
+        .on_permission_request(|webview, kind| {
+            let allowed = webview
+                .url()
+                .is_ok_and(|url| is_microphone_allowed(&url))
+                && matches!(kind, tauri::webview::PermissionKind::Microphone);
+            if allowed {
+                tauri::webview::PermissionResponse::Allow
+            } else {
+                tauri::webview::PermissionResponse::Deny
+            }
+        })
+        .build()
+        .map_err(|err| err.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+async fn open_voice_popout(app: tauri::AppHandle, webview: tauri::Webview) -> Result<(), String> {
+    let url = webview.url().map_err(|err| err.to_string())?;
+    if !is_companion_origin(&url) {
+        return Err("forbidden_origin".to_string());
+    }
+    // Building a window inside a sync command deadlocks on Windows (blank window,
+    // frozen main UI). Run on the main thread from an async command instead.
+    let handle = app.clone();
+    app.run_on_main_thread(move || {
+        let _ = show_or_open_voice_popout(&handle);
+    })
+    .map_err(|err| err.to_string())
+}
+
 #[tauri::command]
 fn set_overlay_map_state(
     app: tauri::AppHandle,
@@ -361,7 +425,11 @@ pub(crate) fn create_main_window(app: &tauri::AppHandle) -> tauri::Result<tauri:
                 let top_on_voice = webview
                     .url()
                     .is_ok_and(|u| is_companion_origin(&u) && u.path() == "/voice");
-                if !on_voice && !top_on_voice {
+                let voice_popout_open = webview
+                    .app_handle()
+                    .get_webview_window("voice-popout")
+                    .is_some();
+                if !on_voice && !top_on_voice && !voice_popout_open {
                     let app = webview.app_handle();
                     if let Some(ptt) = app.try_state::<PttController>() {
                         ptt.disarm(app);
@@ -418,6 +486,7 @@ pub fn run() {
             set_overlay_prefs,
             set_overlay_map_state,
             open_map_popout,
+            open_voice_popout,
             check_desktop_update,
             set_overlay_update_state,
             install_desktop_update,
