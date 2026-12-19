@@ -11,12 +11,114 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   build-windows:
     runs-on: windows-latest
+    outputs:
+      version: ${{ steps.resolve-version.outputs.version }}
+      should_publish: ${{ steps.resolve-version.outputs.should_publish }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Resolve release version and publish flag
+        id: resolve-version
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          function Parse-Semver([string]$v) {
+            if ($v -match '^v?(\d+)\.(\d+)\.(\d+)$') {
+              return [pscustomobject]@{
+                Major = [int]$Matches[1]
+                Minor = [int]$Matches[2]
+                Patch = [int]$Matches[3]
+                Text  = "$($Matches[1]).$($Matches[2]).$($Matches[3])"
+              }
+            }
+            return $null
+          }
+
+          function Compare-Semver($a, $b) {
+            if ($a.Major -ne $b.Major) { return $a.Major.CompareTo($b.Major) }
+            if ($a.Minor -ne $b.Minor) { return $a.Minor.CompareTo($b.Minor) }
+            return $a.Patch.CompareTo($b.Patch)
+          }
+
+          $tauriConfRaw = Get-Content -Path 'src-tauri/tauri.conf.json' -Raw
+          $tauriConf = $tauriConfRaw | ConvertFrom-Json
+          $manifestVer = Parse-Semver $tauriConf.version
+          if (-not $manifestVer) {
+            throw "Invalid semver in src-tauri/tauri.conf.json: $($tauriConf.version)"
+          }
+
+          $ref = $env:GITHUB_REF
+          $eventName = $env:GITHUB_EVENT_NAME
+          $shouldPublish = $false
+
+          if ($ref -like 'refs/tags/v*' -or $eventName -eq 'workflow_dispatch') {
+            $shouldPublish = $true
+          } elseif ($eventName -eq 'push' -and $ref -eq 'refs/heads/main') {
+            $before = $env:GITHUB_EVENT_BEFORE
+            $sha = $env:GITHUB_SHA
+            if (-not $before -or $before -match '^0+$') {
+              $shouldPublish = $true
+            } else {
+              git cat-file -e "$before^{commit}" 2>$null
+              if ($LASTEXITCODE -ne 0) {
+                $shouldPublish = $true
+              } else {
+                $changed = git diff --name-only $before $sha
+                if ($LASTEXITCODE -ne 0) { throw "git diff failed" }
+                $appChanged = $changed | Where-Object { $_ -match '^(src-tauri/|dist/|package\.json$|package-lock\.json$)' }
+                $shouldPublish = [bool]$appChanged
+              }
+            }
+          }
+
+          $targetVersion = $manifestVer.Text
+
+          if ($shouldPublish -and -not ($ref -like 'refs/tags/v*')) {
+            $tags = git tag -l 'v*.*.*'
+            $parsedTags = @()
+            foreach ($t in $tags) {
+              $p = Parse-Semver $t
+              if ($p) { $parsedTags += $p }
+            }
+            $latestTag = $parsedTags | Sort-Object Major, Minor, Patch -Descending | Select-Object -First 1
+
+            if ($latestTag -and (Compare-Semver $manifestVer $latestTag) -le 0) {
+              $targetVersion = "$($latestTag.Major).$($latestTag.Minor).$($latestTag.Patch + 1)"
+            }
+
+            if ($targetVersion -ne $manifestVer.Text) {
+              Write-Host "Auto-bumping workspace version from $($manifestVer.Text) to $targetVersion"
+              $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+
+              $pkgRaw = Get-Content -Path 'package.json' -Raw
+              $pkgUpdated = [regex]::Replace($pkgRaw, '("version"\s*:\s*")[^"]+(")', "`${1}$targetVersion`${2}", 1)
+              [System.IO.File]::WriteAllText((Resolve-Path 'package.json'), $pkgUpdated, $utf8NoBom)
+
+              $tauriUpdated = [regex]::Replace($tauriConfRaw, '("version"\s*:\s*")[^"]+(")', "`${1}$targetVersion`${2}", 1)
+              [System.IO.File]::WriteAllText((Resolve-Path 'src-tauri/tauri.conf.json'), $tauriUpdated, $utf8NoBom)
+
+              $cargoRaw = Get-Content -Path 'src-tauri/Cargo.toml' -Raw
+              $cargoUpdated = [regex]::Replace($cargoRaw, '(?m)^(\s*version\s*=\s*")[^"]+(")', "`${1}$targetVersion`${2}", 1)
+              [System.IO.File]::WriteAllText((Resolve-Path 'src-tauri/Cargo.toml'), $cargoUpdated, $utf8NoBom)
+            }
+          }
+
+          Write-Host "Resolved version=$targetVersion should_publish=$shouldPublish"
+          "version=$targetVersion" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "should_publish=$($shouldPublish.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+        env:
+          GITHUB_EVENT_BEFORE: ${{ github.event.before }}
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -82,7 +184,7 @@ jobs:
 
   publish-release:
     needs: build-windows
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || ((github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && needs.build-windows.outputs.should_publish == 'true')
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -98,10 +200,10 @@ jobs:
       - name: Verify tag matches bundle version and checksum
         run: |
           set -euo pipefail
-          TAG="${GITHUB_REF_NAME}"
           VERSION=$(node -e "const fs=require('fs'); const m=JSON.parse(fs.readFileSync('dist-release/TheFated-Setup.json','utf8')); console.log(m.version);")
-          if [ "$TAG" != "v$VERSION" ]; then
-            echo "Tag $TAG does not match version $VERSION" >&2
+          TAG="v$VERSION"
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ] && [ "$GITHUB_REF_NAME" != "$TAG" ]; then
+            echo "Tag $GITHUB_REF_NAME does not match version $VERSION" >&2
             exit 1
           fi
           (cd dist-release && sha256sum -c SHA256SUMS.txt)
@@ -116,10 +218,11 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          TAG="${GITHUB_REF_NAME}"
+          VERSION=$(node -e "const fs=require('fs'); const m=JSON.parse(fs.readFileSync('dist-release/TheFated-Setup.json','utf8')); console.log(m.version);")
+          TAG="v$VERSION"
           REPO="${GITHUB_REPOSITORY}"
           if gh release view "$TAG" -R "$REPO" >/dev/null 2>&1; then
             gh release upload "$TAG" dist-release/* --clobber -R "$REPO"
           else
-            gh release create "$TAG" dist-release/* --title "The Fated $TAG" --generate-notes -R "$REPO"
+            gh release create "$TAG" dist-release/* --target "$GITHUB_SHA" --title "The Fated $TAG" --generate-notes -R "$REPO"
           fi
