@@ -208,12 +208,18 @@ pub(crate) fn show_or_open_map_popout(app: &tauri::AppHandle) -> Result<(), Stri
 }
 
 #[tauri::command]
-fn open_map_popout(app: tauri::AppHandle, webview: tauri::Webview) -> Result<(), String> {
+async fn open_map_popout(app: tauri::AppHandle, webview: tauri::Webview) -> Result<(), String> {
     let url = webview.url().map_err(|err| err.to_string())?;
     if !is_companion_origin(&url) {
         return Err("forbidden_origin".to_string());
     }
-    show_or_open_map_popout(&app)
+    // Building a window inside a sync command deadlocks on Windows (blank window,
+    // frozen main UI). Run on the main thread from an async command instead.
+    let handle = app.clone();
+    app.run_on_main_thread(move || {
+        let _ = show_or_open_map_popout(&handle);
+    })
+    .map_err(|err| err.to_string())
 }
 
 #[tauri::command]
