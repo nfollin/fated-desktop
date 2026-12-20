@@ -13,7 +13,7 @@
   - **Voice Status Pill:** Live indicator (`NOT CONNECTED`, `NOT TALKING`, `TALKING`, `MUTED`, `DEAFENED`) plus an automatic `NEEDS UPDATE` badge when a new desktop build is published. Placeable in any screen corner (`Top Left`, `Top Right`, `Bottom Left`, `Bottom Right`).
   - **Transient Action & Countdown Notices:** Live-ticking dinosaur storage countdowns, storage voucher codes, and voice-required alerts.
   - **Top-Right Gateway Mini-Map:** Real-time Gateway terrain view showing your nearest landmark, cardinal heading, camera/actor direction cone, optional movement trail, and in-game zoom hotkeys (`=` / `-` across `1.5×`–`11×`), with **Broadcast Cloak** support to hide location overlays while streaming.
-- **System Tray & Background Voice Persistence:** Closing the main window (`×`) while connected to voice minimizes to the system tray so your proximity voice session stays alive in-game. Right-click the tray icon to mute, deafen, leave voice, toggle overlay elements, switch overlay corners, or install updates.
+- **System Tray & Close Behavior:** Closing the main window follows the **When Closing Window** tray setting. **Exit App** is the default; choose **Minimize to Tray** to keep the app and an active voice session running.
 - **Verified One-Click Updates:** Periodically checks `https://fated.laserfate.com/voice-config.json`, verifies the installer's binary header and full `SHA-256` digest, and runs a passive Windows Installer upgrade (`msiexec /i ... /passive`).
 - **Locked Origin & EAC-Safe Design:** All native Tauri commands and microphone access are restricted strictly to `https://fated.laserfate.com`. No global `SetWindowsHookEx` keyboard hooks, no DLL injection, no graphics API hooks, and no game memory reads or writes.
 
@@ -124,13 +124,14 @@ Overlays automatically show when *The Isle* (`TheIsleClient-Win64-Shipping.exe`)
 ### 3. System Tray Controls
 
 - **Left-click** the tray icon (or launch **The Fated** again) to restore and focus the existing window.
-- **Closing the main window (`×`) while connected to voice** hides the window to the system tray instead of disconnecting your call.
+- **Closing the main window (`×`)** follows **When Closing Window** (default **Exit App**). Choose **Minimize to Tray** to keep The Fated running and preserve an active voice call.
 - **Right-click** the tray icon for quick controls:
   - **Show** — Restore and focus the main companion window
   - **Toggle Mute** / **Toggle Deafen** / **Leave Voice** *(enabled while connected to voice)*
   - **Show In-Game Overlays** — Master overlay toggle
   - **Overlay Elements** — Individual checkboxes for *Voice Status*, *Action Notices*, and *Top-Right Mini-Map*
   - **Voice Overlay Corner** — *Top Left*, *Top Right*, *Bottom Left*, *Bottom Right*
+  - **When Closing Window** — **Exit App** (default) or **Minimize to Tray**
   - **Up to Date** / **Needs Update — Reinstall vX.Y.Z** — Trigger verified in-app update
   - **Quit** — Disconnect and exit **The Fated** completely
 
@@ -182,6 +183,8 @@ The compiled MSI installer is written to:
 ```text
 src-tauri/target/release/bundle/msi/The Fated_<version>_x64_en-US.msi
 ```
+
+Map and voice popouts are created on background workers and serialized by window label so repeated requests reuse the same window. Tauri documents that `WebviewWindowBuilder` deadlocks when called from synchronous commands and event handlers on Windows ([Tauri API note](https://docs.rs/tauri/latest/tauri/webview/struct.WebviewWindowBuilder.html)). Rust regression tests cover request serialization and close preference defaults.
 
 ### Repository Layout
 

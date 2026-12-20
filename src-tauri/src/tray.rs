@@ -109,7 +109,7 @@ impl Default for OverlayPrefs {
             map_zoom: 3.5,
             zoom_in_key: "Equal".to_string(),
             zoom_out_key: "Minus".to_string(),
-            close_behavior: "tray".to_string(),
+            close_behavior: "exit".to_string(),
         }
     }
 }
@@ -141,7 +141,7 @@ impl OverlayPrefs {
             };
         }
         if !matches!(self.close_behavior.as_str(), "tray" | "exit") {
-            self.close_behavior = "tray".to_string();
+            self.close_behavior = "exit".to_string();
         }
         self
     }
@@ -157,10 +157,10 @@ pub enum MainCloseAction {
 pub fn decide_main_close_action(close_behavior: &str, is_quitting: bool) -> MainCloseAction {
     if is_quitting {
         MainCloseAction::AllowClose
-    } else if close_behavior == "exit" {
-        MainCloseAction::ExitApp
-    } else {
+    } else if close_behavior == "tray" {
         MainCloseAction::HideToTray
+    } else {
+        MainCloseAction::ExitApp
     }
 }
 
@@ -684,10 +684,10 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayState> {
         .on_menu_event(|app, event| match event.id.as_ref() {
             "show" => show_main_window(app),
             "popout_map" => {
-                let _ = crate::show_or_open_map_popout(app);
+                crate::spawn_map_popout_from_tray(app);
             }
             "popout_voice" => {
-                let _ = crate::show_or_open_voice_popout(app);
+                crate::spawn_voice_popout_from_tray(app);
             }
             "toggle_mute" => {
                 let _ = app.emit_to(
@@ -834,8 +834,9 @@ mod tests {
 
     #[test]
     fn sanitizes_overlay_prefs_and_legacy_json() {
-        let legacy: OverlayPrefs = serde_json::from_str(r#"{"visible":false,"corner":"top-right"}"#)
-            .expect("legacy json should parse");
+        let legacy: OverlayPrefs =
+            serde_json::from_str(r#"{"visible":false,"corner":"top-right"}"#)
+                .expect("legacy json should parse");
         let sanitized = legacy.sanitized();
         assert!(!sanitized.visible);
         assert!(sanitized.voice_status);
@@ -846,7 +847,7 @@ mod tests {
         assert_eq!(sanitized.map_zoom, 3.5);
         assert_eq!(sanitized.zoom_in_key, "Equal");
         assert_eq!(sanitized.zoom_out_key, "Minus");
-        assert_eq!(sanitized.close_behavior, "tray");
+        assert_eq!(sanitized.close_behavior, "exit");
 
         let invalid = OverlayPrefs {
             visible: true,
@@ -865,7 +866,7 @@ mod tests {
         assert_eq!(invalid.map_zoom, 12.0);
         assert_eq!(invalid.zoom_in_key, "Equal");
         assert_eq!(invalid.zoom_out_key, "Minus");
-        assert_eq!(invalid.close_behavior, "tray");
+        assert_eq!(invalid.close_behavior, "exit");
 
         let exit_pref = OverlayPrefs {
             close_behavior: "exit".into(),
@@ -873,6 +874,13 @@ mod tests {
         }
         .sanitized();
         assert_eq!(exit_pref.close_behavior, "exit");
+
+        let tray_pref = OverlayPrefs {
+            close_behavior: "tray".into(),
+            ..OverlayPrefs::default()
+        }
+        .sanitized();
+        assert_eq!(tray_pref.close_behavior, "tray");
     }
 
     #[test]
@@ -887,7 +895,11 @@ mod tests {
         );
         assert_eq!(
             decide_main_close_action("invalid", false),
-            MainCloseAction::HideToTray
+            MainCloseAction::ExitApp
+        );
+        assert_eq!(
+            decide_main_close_action("", false),
+            MainCloseAction::ExitApp
         );
         assert_eq!(
             decide_main_close_action("tray", true),
