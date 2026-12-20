@@ -17,6 +17,51 @@
 - **Verified One-Click Updates:** Periodically checks `https://fated.laserfate.com/voice-config.json`, verifies the installer's binary header and full `SHA-256` digest, and runs a passive Windows Installer upgrade (`msiexec /i ... /passive`).
 - **Locked Origin & EAC-Safe Design:** All native Tauri commands and microphone access are restricted strictly to `https://fated.laserfate.com`. No global `SetWindowsHookEx` keyboard hooks, no DLL injection, no graphics API hooks, and no game memory reads or writes.
 
+### Companion Features (Player-Facing)
+
+Inside the app window, **The Fated** gives you access to the player companion features for *The Isle: Evrima*:
+
+- **Nearby Proximity Voice (`/voice`):** 48 kHz spatial voice with directional **Stereo** (default), opt-in **3D Binaural (headphones)**, and **Mono** modes; Open Mic or Push-to-Talk, Mute, Deafen, **Auto-join voice on connect**, fast **Silence & report** (`F9` or `Shift+R`), live **Talking now** indicator, and a **Pop out mixer** window that stays usable across companion tabs. Includes a local input meter showing your noise gate threshold and **Gated** state.
+- **Skin Catalog (`/skins`):** 2D illustrations and interactive 3D habitat viewer (SkinForge / Three.js) across playable species, growth preview, lighting controls, synchronized palettes, copyable Evrima Skin Creator preset codes, and **spawn-screen skin loadouts** for owned skins (applied automatically on the spawn-in screen; cannot be changed once spawned).
+- **Current Dinosaur & Storage (`/my-dinos`):** Live species, growth, health, vitals, and **Prime** objective tracker; in-game **Store** and **Load** snapshots with movement-cancellation notices; searchable saved dinosaur slots; extra storage slots unlockable with Coins of Fate (`250` per slot); and **species reservations** for capped species.
+- **Gateway Field Map (`/map`):** Interactive 4096 × 4096 Gateway basemap with toggleable roads, place names, structures, food, sanctuary, migration, and patrol-zone layers; searchable landmarks directory; private pins with copyable HUD coordinates; and opt-in live position, heading cone, and path trail.
+- **Friends & Group (`/friends`):** Steam friends sync filtered by *The Isle*, same-species groups synced into in-game packs/herds, automatic leadership transfer, and **Regroup tokens** (free token recharges every 90 minutes; bonus tokens cost `90` Coins of Fate) to move consenting out-of-combat groups together to a random Gateway location.
+- **Notifications (`/notifications`):** Unread bell badge (`99+` cap), filterable inbox (All, Invites, Updates & Clips, Messages), and inline **Join** / **Decline** buttons for pending group invites.
+- **Black Box, Campfire & Field Encounters (`/tapestry`, `/campfire`):** Post-mortem **Black Box Tapestry** life replays (unlocked 15 minutes after death) with downloadable/deletable dinosaur journals on `/account`; **Campfire** creator streams, clips, landmark memories (**Fossilized Moments**), and multi-generational **Living Genealogy** trees; blind 1.5 km **Call-Match** (`F7`) and proximity-gated **Carcass Forensics** (`F8` or `!inspect`); and life-bound **`!slay`** / **`!slay confirm`** self-slay in game chat.
+- **Account & Rewards (`/account`):** Steam profile and **Coins of Fate** balance/ledger, optional Twitch linking, **playtime rewards** (`12` coins per 10 min spawned; `72/hr`) and verified **stream watch rewards** (`24` coins per 10 min = `144/hr`, or `48` per 10 min = `288/hr` with the 2× subscriber bonus), **Broadcast Cloak**, **Custom message delivery** preference (**Automatic** overlay vs. **In-game system message**), and overlay/hotkey settings.
+
+---
+
+## Audio Stack & Bandwidth Recommendations
+
+Proximity voice runs through a dedicated low-latency WebRTC audio server (`voice-mcu`) using **48 kHz / 20 ms** frames and **Opus** coding:
+
+| Component | Details |
+| --- | --- |
+| **Transport** | WebRTC over UDP (`3478/udp`) with HTTPS/WSS signaling |
+| **Codec** | Opus Fullband (`RestrictedLowDelay` CELT, `complexity = 6`, `packet_loss_perc = 2`) with harmonic pitch comb prefiltering/postfiltering enabled for clear speech |
+| **Uplink (your mic → server)** | Mono Opus; browser noise suppression is turned off during live calls so server RNNoise doesn't double-process your voice |
+| **Downlink (server → your PC)** | Forced 2-channel stereo Opus: **`64 kbps`** default for **Stereo (directional)**, **`80 kbps`** default for opt-in **3D Binaural (headphones)** |
+| **Client-side processing** | Input gain, optional peak limiter (**Soften loud peaks**), **Echo Cancellation**, local RMS **Noise Gate** preview (bar + threshold tick mark + `Gated · <dB>` readout), and subtle environmental reflections (**Scene Audio**) with no world coordinates sent to your PC |
+| **Server-side processing** | `80 Hz` high-pass filter, **RNNoise** neural noise suppression + VAD threshold, click & keyboard transient guard, RMS noise gate, opt-in speech-gated **Auto Gain Control**, proximity rolloff (50 m base cutoff, up to 70 m for larger species/growth, 1.5 s **Dying Breath** fade), and top-16 simultaneous speaker mixing |
+| **Silence gating** | When nobody is audible nearby, the server stops sending downlink audio frames, so quiet periods use near-zero bandwidth |
+
+### Recommended Bandwidth per Player
+
+| Mode | Audio bitrate | Est. total w/ WebRTC/UDP headers | Est. data while actively listening |
+| --- | ---: | ---: | ---: |
+| **Stereo (directional)** *(default)* | `64 kbps` | `~72 kbps` down | `~32 MB/hr` |
+| **3D Binaural (headphones)** *(opt-in)* | `80 kbps` | `~88 kbps` down | `~40 MB/hr` |
+| **Your mic uplink** *(while talking)* | mono Opus | `~32–56 kbps` up | only while transmitting |
+
+- **Minimum free headroom (in addition to *The Isle*):** `~100 kbps` sustained download / `~64 kbps` sustained upload on a stable, low-jitter connection with UDP allowed.
+- **Recommended:** `250 kbps+` free download / `128 kbps+` free upload (wired Ethernet or strong 5 GHz Wi-Fi).
+- **What happens if your connection can't keep up or drops packets:**
+  - The server sends a fixed-bitrate, real-time `20 ms` CELT stream **without in-band FEC** and does not dynamically downshift bitrate per individual listener.
+  - Under packet loss or congestion, you may hear **brief clipped syllables, robotic/metallic concealment glitches, or short dropouts** (packet-loss concealment fades out after 3 consecutive missing frames / `60 ms`).
+  - If UDP audio stalls completely, WebRTC disconnects after about `5 seconds` and automatically retries up to **5 times** (exponential backoff from `1 s` to `8 s`).
+  - **Tips on weak connections:** Switch **Nearby sound** from **3D Binaural** (`80 kbps`) to **Stereo (directional)** (`64 kbps`), switch from Wi-Fi to Ethernet if possible, and ensure your router/firewall allows outbound UDP.
+
 ---
 
 ## System Requirements
