@@ -9,6 +9,7 @@ use crate::tray::TrayState;
 
 pub const TARGET_GAME_PROCESS: &str = "TheIsleClient-Win64-Shipping.exe";
 pub const POLL_INTERVAL: Duration = Duration::from_millis(10);
+const PT_CARRY_ACTION_EVENT: &str = "pt-carry-action";
 
 pub const SUPPORTED_PTT_KEYS: &[&str] = &[
     "A",
@@ -113,9 +114,17 @@ pub struct EncounterHotkeyPayload {
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-pub struct PtCarryIntentPayload {
+pub struct PtCarryActionPayload {
     pub request_id: String,
     pub captured_at_ms: u64,
+    pub action: PtCarryAction,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PtCarryAction {
+    Pickup,
+    Drop,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -586,6 +595,7 @@ struct PttShared {
     zoom: MapZoomState,
     encounter: EncounterHotkeyState,
     pickup_body: PickupBodyHotkeyState,
+    drop_body: PickupBodyHotkeyState,
     pickup_body_game_focused: bool,
     pickup_body_captured_count: u64,
     pickup_body_emitted_count: u64,
@@ -601,6 +611,7 @@ impl PttController {
                 zoom: MapZoomState::new(),
                 encounter: EncounterHotkeyState::new(),
                 pickup_body: PickupBodyHotkeyState::new(),
+                drop_body: PickupBodyHotkeyState::new(),
                 pickup_body_game_focused: false,
                 pickup_body_captured_count: 0,
                 pickup_body_emitted_count: 0,
@@ -678,7 +689,13 @@ impl PttController {
         let mut shared = lock.lock().map_err(|_| "ptt_state_unavailable")?;
         let effective_key = effective_pickup_body_key(key, cfg!(windows));
         let ptt_combo = shared.state.current_combo();
-        configure_pickup_body_state(&mut shared.pickup_body, ptt_combo.as_ref(), effective_key)?;
+        let shared = &mut *shared;
+        configure_pickup_body_state(
+            &mut shared.pickup_body,
+            &mut shared.drop_body,
+            ptt_combo.as_ref(),
+            effective_key,
+        )?;
         if !shared.pickup_body.is_active() {
             shared.pickup_body_game_focused = false;
         }
@@ -695,11 +712,16 @@ impl PttController {
         };
         let (lock, _) = &*self.inner;
         let shared = lock.lock().map_err(|_| "ptt_state_unavailable")?;
-        if shared
-            .state
-            .current_combo()
-            .as_ref()
-            .is_some_and(|ptt_combo| pickup_combo_overlaps_ptt(&pickup_combo, ptt_combo))
+        let drop_combo = parse_ptt_combo("G").expect("fixed drop binding should parse");
+        if pickup_combo.key_vk == drop_combo.key_vk
+            || shared
+                .state
+                .current_combo()
+                .as_ref()
+                .is_some_and(|ptt_combo| {
+                    pickup_combo_overlaps_ptt(&pickup_combo, ptt_combo)
+                        || pickup_combo_overlaps_ptt(&drop_combo, ptt_combo)
+                })
         {
             return Err("pickup_body_hotkey_conflict");
         }
@@ -760,7 +782,7 @@ fn emit_encounter_hotkey(app: &AppHandle, kind: EncounterHotkeyKind) {
     let _ = app.emit_to("main", "encounter-hotkey", EncounterHotkeyPayload { kind });
 }
 
-fn emit_pt_carry_intent(app: &AppHandle) -> Result<(), &'static str> {
+fn emit_pt_carry_action(app: &AppHandle, action: PtCarryAction) -> Result<(), &'static str> {
     let Some(main) = app.get_webview_window("main") else {
         return Err("main_window_unavailable");
     };
@@ -770,20 +792,21 @@ fn emit_pt_carry_intent(app: &AppHandle) -> Result<(), &'static str> {
     if !is_companion_origin(&url) {
         return Err("origin_blocked");
     }
-    let payload = new_pt_carry_intent_payload();
-    app.emit_to("main", "pt-carry-intent", payload)
+    let payload = new_pt_carry_action_payload(action);
+    app.emit_to("main", PT_CARRY_ACTION_EVENT, payload)
         .map_err(|_| "dispatch_failed")
 }
 
-fn new_pt_carry_intent_payload() -> PtCarryIntentPayload {
+fn new_pt_carry_action_payload(action: PtCarryAction) -> PtCarryActionPayload {
     let captured_at_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis()
         .min(u64::MAX as u128) as u64;
-    PtCarryIntentPayload {
+    PtCarryActionPayload {
         request_id: uuid::Uuid::new_v4().to_string(),
         captured_at_ms,
+        action,
     }
 }
 
@@ -903,8 +926,10 @@ fn configure_ptt_state(
     config: &PttConfig,
 ) -> Result<Option<PttTransition>, &'static str> {
     let next_combo = config.armed.then(|| parse_ptt_combo(&config.key)).flatten();
+    let drop_combo = parse_ptt_combo("G").expect("fixed drop binding should parse");
     if next_combo.as_ref().is_some_and(|ptt_combo| {
         pickup_combo.is_some_and(|pickup| pickup_combo_overlaps_ptt(pickup, ptt_combo))
+            || (pickup_combo.is_some() && pickup_combo_overlaps_ptt(&drop_combo, ptt_combo))
     }) {
         return Err("pickup_body_hotkey_conflict");
     }
@@ -913,6 +938,7 @@ fn configure_ptt_state(
 
 fn configure_pickup_body_state(
     state: &mut PickupBodyHotkeyState,
+    drop_state: &mut PickupBodyHotkeyState,
     ptt_combo: Option<&PttCombo>,
     key: Option<&str>,
 ) -> Result<(), &'static str> {
@@ -920,13 +946,18 @@ fn configure_pickup_body_state(
     if key.is_some() && next_combo.is_none() {
         return Err("invalid_pickupBodyKey");
     }
-    if next_combo
-        .as_ref()
-        .is_some_and(|pickup| ptt_combo.is_some_and(|ptt| pickup_combo_overlaps_ptt(pickup, ptt)))
-    {
+    let drop_combo = parse_ptt_combo("G").expect("fixed drop binding should parse");
+    if next_combo.as_ref().is_some_and(|pickup| {
+        pickup.key_vk == drop_combo.key_vk
+            || ptt_combo.is_some_and(|ptt| {
+                pickup_combo_overlaps_ptt(pickup, ptt)
+                    || pickup_combo_overlaps_ptt(&drop_combo, ptt)
+            })
+    }) {
         return Err("pickup_body_hotkey_conflict");
     }
     state.configure(key);
+    drop_state.configure(key.map(|_| "G"));
     Ok(())
 }
 
@@ -959,12 +990,14 @@ fn watcher_loop(app: AppHandle, inner: Arc<(Mutex<PttShared>, Condvar)>) {
         let (zoom_in, zoom_out) = guard.zoom.current_combos();
         let (forensics, call_match) = guard.encounter.current_combos();
         let pickup_body = guard.pickup_body.current_combo();
+        let drop_body = guard.drop_body.current_combo();
         if ptt_combo.is_none()
             && zoom_in.is_none()
             && zoom_out.is_none()
             && forensics.is_none()
             && call_match.is_none()
             && pickup_body.is_none()
+            && drop_body.is_none()
         {
             guard = cvar.wait(guard).expect("PTT state mutex poisoned");
             continue;
@@ -1000,6 +1033,9 @@ fn watcher_loop(app: AppHandle, inner: Arc<(Mutex<PttShared>, Condvar)>) {
             game_focused && pickup_body.as_ref().is_some_and(is_primary_key_down);
         let pickup_body_down =
             game_focused && pickup_body.as_ref().is_some_and(is_combo_down_exact);
+        let drop_body_primary_down =
+            game_focused && drop_body.as_ref().is_some_and(is_primary_key_down);
+        let drop_body_down = game_focused && drop_body.as_ref().is_some_and(is_combo_down_exact);
         let ptt_game_ok = if game_only { game_focused } else { true };
 
         guard = lock.lock().expect("PTT state mutex poisoned");
@@ -1037,7 +1073,18 @@ fn watcher_loop(app: AppHandle, inner: Arc<(Mutex<PttShared>, Condvar)>) {
                 guard.pickup_body_game_focused = false;
                 false
             };
+        let drop_body_triggered =
+            if drop_body.is_some() && guard.drop_body.current_combo() == drop_body {
+                guard
+                    .drop_body
+                    .poll(drop_body_primary_down, drop_body_down, game_focused)
+            } else {
+                false
+            };
         if pickup_body_triggered {
+            guard.pickup_body_captured_count = guard.pickup_body_captured_count.saturating_add(1);
+        }
+        if drop_body_triggered {
             guard.pickup_body_captured_count = guard.pickup_body_captured_count.saturating_add(1);
         }
         drop(guard);
@@ -1054,7 +1101,20 @@ fn watcher_loop(app: AppHandle, inner: Arc<(Mutex<PttShared>, Condvar)>) {
             emit_encounter_hotkey(&app, kind);
         }
         if pickup_body_triggered {
-            let emit_result = emit_pt_carry_intent(&app);
+            let emit_result = emit_pt_carry_action(&app, PtCarryAction::Pickup);
+            if let Ok(mut shared) = lock.lock() {
+                match emit_result {
+                    Ok(()) => {
+                        shared.pickup_body_emitted_count =
+                            shared.pickup_body_emitted_count.saturating_add(1);
+                        shared.pickup_body_last_error = "none";
+                    }
+                    Err(error) => shared.pickup_body_last_error = error,
+                }
+            }
+        }
+        if drop_body_triggered {
+            let emit_result = emit_pt_carry_action(&app, PtCarryAction::Drop);
             if let Ok(mut shared) = lock.lock() {
                 match emit_result {
                     Ok(()) => {
@@ -1075,12 +1135,14 @@ fn watcher_loop(app: AppHandle, inner: Arc<(Mutex<PttShared>, Condvar)>) {
         let zoom_active = guard.zoom.is_active();
         let encounter_active = guard.encounter.is_active();
         let pickup_body_active = guard.pickup_body.is_active();
-        if ptt_armed || zoom_active || encounter_active || pickup_body_active {
-            let interval = if ptt_armed || encounter_active || pickup_body_active {
-                POLL_INTERVAL
-            } else {
-                Duration::from_millis(25)
-            };
+        let drop_body_active = guard.drop_body.is_active();
+        if ptt_armed || zoom_active || encounter_active || pickup_body_active || drop_body_active {
+            let interval =
+                if ptt_armed || encounter_active || pickup_body_active || drop_body_active {
+                    POLL_INTERVAL
+                } else {
+                    Duration::from_millis(25)
+                };
             let (next_guard, _) = cvar
                 .wait_timeout(guard, interval)
                 .expect("PTT state mutex poisoned");
@@ -1470,7 +1532,7 @@ mod tests {
     #[test]
     fn pickup_body_hotkey_requires_release_after_arm_and_fires_once_per_press() {
         let mut pickup = PickupBodyHotkeyState::new();
-        pickup.configure(Some("Ctrl+G"));
+        pickup.configure(Some("Ctrl+Q"));
 
         assert!(!pickup.poll(false, false, true));
         assert!(pickup.poll(true, true, true));
@@ -1482,7 +1544,7 @@ mod tests {
     #[test]
     fn pickup_body_hotkey_ignores_modifier_churn_until_primary_release() {
         let mut pickup = PickupBodyHotkeyState::new();
-        pickup.configure(Some("Ctrl+G"));
+        pickup.configure(Some("Ctrl+Q"));
 
         assert!(!pickup.poll(false, false, true));
         assert!(!pickup.poll(true, false, true));
@@ -1494,7 +1556,7 @@ mod tests {
 
     #[test]
     fn pickup_body_hotkey_requires_exact_configured_modifiers() {
-        let combo = parse_ptt_combo("Ctrl+G").expect("pickup binding should parse");
+        let combo = parse_ptt_combo("Ctrl+Q").expect("pickup binding should parse");
         assert!(encounter_modifiers_match_exactly_with(&combo, |vk| vk == 0xA2));
         assert!(!encounter_modifiers_match_exactly_with(&combo, |vk| vk
             == 0xA2
@@ -1502,19 +1564,55 @@ mod tests {
     }
 
     #[test]
+    fn configured_pickup_and_fixed_drop_each_fire_once_on_their_own_press() {
+        let mut pickup = PickupBodyHotkeyState::new();
+        let mut drop = PickupBodyHotkeyState::new();
+        configure_pickup_body_state(&mut pickup, &mut drop, None, Some("Q"))
+            .expect("Q should configure pickup and enable G drop");
+
+        assert!(!pickup.poll(false, false, true));
+        assert!(!drop.poll(false, false, true));
+        assert!(pickup.poll(true, true, true));
+        assert!(!drop.poll(false, false, true));
+        assert!(!pickup.poll(true, true, true));
+        assert!(!drop.poll(false, false, true));
+        assert!(!pickup.poll(false, false, true));
+        assert!(!drop.poll(false, false, true));
+        assert!(!pickup.poll(false, false, true));
+        assert!(drop.poll(true, true, true));
+        assert!(!drop.poll(true, true, true));
+    }
+
+    #[test]
+    fn carry_action_payload_uses_explicit_lowercase_action_and_named_event_contract() {
+        let pickup = new_pt_carry_action_payload(PtCarryAction::Pickup);
+        let drop = new_pt_carry_action_payload(PtCarryAction::Drop);
+
+        assert_eq!(
+            serde_json::to_value(pickup).expect("pickup should serialize")["action"],
+            "pickup"
+        );
+        assert_eq!(
+            serde_json::to_value(drop).expect("drop should serialize")["action"],
+            "drop"
+        );
+        assert_eq!(PT_CARRY_ACTION_EVENT, "pt-carry-action");
+    }
+
+    #[test]
     fn pickup_body_binding_is_off_when_platform_support_is_unavailable() {
         assert_eq!(effective_pickup_body_key(Some("G"), false), None);
-        assert_eq!(effective_pickup_body_key(Some("G"), true), Some("G"));
+        assert_eq!(effective_pickup_body_key(Some("Q"), true), Some("Q"));
     }
 
     #[test]
     fn pickup_body_hotkey_conflicts_with_permissive_ptt_modifier_supersets() {
-        let pickup = parse_ptt_combo("Ctrl+Shift+G").expect("pickup binding should parse");
-        let ptt = parse_ptt_combo("Ctrl+G").expect("PTT binding should parse");
+        let pickup = parse_ptt_combo("Ctrl+Shift+Q").expect("pickup binding should parse");
+        let ptt = parse_ptt_combo("Ctrl+Q").expect("PTT binding should parse");
         assert!(pickup_combo_overlaps_ptt(&pickup, &ptt));
 
-        let pickup = parse_ptt_combo("Ctrl+G").expect("pickup binding should parse");
-        let ptt = parse_ptt_combo("Shift+G").expect("PTT binding should parse");
+        let pickup = parse_ptt_combo("Ctrl+Q").expect("pickup binding should parse");
+        let ptt = parse_ptt_combo("Shift+Q").expect("PTT binding should parse");
         assert!(!pickup_combo_overlaps_ptt(&pickup, &ptt));
     }
 
@@ -1524,7 +1622,7 @@ mod tests {
         ptt_state.configure(true, "V", false);
         let pickup_state = {
             let mut pickup = PickupBodyHotkeyState::new();
-            pickup.configure(Some("Ctrl+G"));
+            pickup.configure(Some("Ctrl+Q"));
             pickup
         };
         let before_ptt = ptt_state.current_combo();
@@ -1548,7 +1646,12 @@ mod tests {
         pickup_state.configure(Some("B"));
         let before_pickup = pickup_state.current_combo();
         assert_eq!(
-            configure_pickup_body_state(&mut pickup_state, Some(&ptt_combo), Some("Ctrl+G")),
+            configure_pickup_body_state(
+                &mut pickup_state,
+                &mut PickupBodyHotkeyState::new(),
+                Some(&ptt_combo),
+                Some("Q"),
+            ),
             Err("pickup_body_hotkey_conflict")
         );
         assert_eq!(pickup_state.current_combo(), before_pickup);
@@ -1557,7 +1660,7 @@ mod tests {
     #[test]
     fn pickup_body_hotkey_requires_release_after_focus_loss_and_rebind() {
         let mut pickup = PickupBodyHotkeyState::new();
-        pickup.configure(Some("G"));
+        pickup.configure(Some("Q"));
         assert!(!pickup.poll(false, false, true));
         assert!(pickup.poll(true, true, true));
 
@@ -1577,16 +1680,17 @@ mod tests {
 
     #[test]
     fn pickup_intent_payload_has_only_private_safe_shape_and_unique_request_ids() {
-        let first = new_pt_carry_intent_payload();
-        let second = new_pt_carry_intent_payload();
+        let first = new_pt_carry_action_payload(PtCarryAction::Pickup);
+        let second = new_pt_carry_action_payload(PtCarryAction::Drop);
         let value = serde_json::to_value(&first).expect("intent should serialize");
         assert_ne!(first.request_id, second.request_id);
         assert!(uuid::Uuid::parse_str(&first.request_id).is_ok());
         assert!(value["capturedAtMs"].as_u64().is_some());
-        assert_eq!(value.as_object().map(|fields| fields.len()), Some(2));
+        assert_eq!(value.as_object().map(|fields| fields.len()), Some(3));
         assert!(value.get("request_id").is_none());
         assert!(value.get("key").is_none());
         assert!(value.get("steamId").is_none());
+        assert_eq!(value["action"], "pickup");
     }
 
     #[test]

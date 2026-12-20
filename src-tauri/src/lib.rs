@@ -40,6 +40,7 @@ pub struct DesktopInfo {
     pub overlay_available: bool,
     pub encounter_hotkeys_supported: bool,
     pub pickup_body_hotkey_supported: bool,
+    pub pt_carry_actions_supported: bool,
     pub pickup_body_hotkey: PickupBodyHotkeyStatus,
 }
 
@@ -372,6 +373,7 @@ fn get_desktop_info(
         ptt_keys: SUPPORTED_PTT_KEYS,
         encounter_hotkeys_supported: cfg!(windows),
         pickup_body_hotkey_supported: cfg!(windows),
+        pt_carry_actions_supported: cfg!(windows),
         pickup_body_hotkey,
         overlay_available: tray::overlay_available(
             &prefs,
@@ -733,6 +735,7 @@ mod tests {
             overlay_available: false,
             encounter_hotkeys_supported: cfg!(windows),
             pickup_body_hotkey_supported: cfg!(windows),
+            pt_carry_actions_supported: cfg!(windows),
             pickup_body_hotkey: PickupBodyHotkeyStatus::default(),
         })
         .expect("desktop info should serialize");
@@ -745,6 +748,11 @@ mod tests {
             value["pickupBodyHotkeySupported"],
             serde_json::Value::Bool(cfg!(windows))
         );
+        assert_eq!(
+            value["ptCarryActionsSupported"],
+            serde_json::Value::Bool(cfg!(windows))
+        );
+        assert!(value.get("pt_carry_actions_supported").is_none());
         assert!(value.get("pickup_body_hotkey_supported").is_none());
         assert_eq!(value["pickupBodyHotkey"]["enabled"], false);
         assert_eq!(value["pickupBodyHotkey"]["configured"], false);
