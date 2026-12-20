@@ -3,7 +3,7 @@ mod security;
 mod tray;
 mod updater;
 
-use ptt::{PttConfig, PttController, SUPPORTED_PTT_KEYS};
+use ptt::{PickupBodyHotkeyStatus, PttConfig, PttController, SUPPORTED_PTT_KEYS};
 use security::{
     classify_navigation, is_allowed_overlay_notice_kind, is_companion_origin,
     is_microphone_allowed, sanitize_overlay_notice_text, NavigationDecision, COMPANION_URL,
@@ -39,6 +39,8 @@ pub struct DesktopInfo {
     pub ptt_keys: &'static [&'static str],
     pub overlay_available: bool,
     pub encounter_hotkeys_supported: bool,
+    pub pickup_body_hotkey_supported: bool,
+    pub pickup_body_hotkey: PickupBodyHotkeyStatus,
 }
 
 fn sanitize_map_state(raw: OverlayMapStatePayload) -> OverlayMapStatePayload {
@@ -89,7 +91,7 @@ fn set_ptt_config(
     if !is_companion_origin(&url) {
         return Err("forbidden_origin".to_string());
     }
-    ptt.configure(&app, config);
+    ptt.configure(&app, config).map_err(str::to_string)?;
     Ok(())
 }
 
@@ -166,6 +168,10 @@ fn set_overlay_prefs(
     let url = webview.url().map_err(|err| err.to_string())?;
     if !is_companion_origin(&url) {
         return Err("forbidden_origin".to_string());
+    }
+    if let Some(ptt) = app.try_state::<PttController>() {
+        ptt.validate_pickup_body_hotkey(prefs.pickup_body_key.as_deref())
+            .map_err(str::to_string)?;
     }
     tray.set_prefs(&app, prefs, false)
 }
@@ -356,11 +362,17 @@ fn get_desktop_info(
     let window_visible = app
         .get_webview_window("overlay")
         .is_some_and(|overlay| overlay.is_visible().unwrap_or(false));
+    let pickup_body_hotkey = app
+        .try_state::<PttController>()
+        .map(|ptt| ptt.pickup_body_status())
+        .unwrap_or_default();
     Ok(DesktopInfo {
         version: env!("CARGO_PKG_VERSION").to_string(),
         platform: std::env::consts::OS,
         ptt_keys: SUPPORTED_PTT_KEYS,
         encounter_hotkeys_supported: cfg!(windows),
+        pickup_body_hotkey_supported: cfg!(windows),
+        pickup_body_hotkey,
         overlay_available: tray::overlay_available(
             &prefs,
             tray.is_game_foreground(),
@@ -720,6 +732,8 @@ mod tests {
             ptt_keys: SUPPORTED_PTT_KEYS,
             overlay_available: false,
             encounter_hotkeys_supported: cfg!(windows),
+            pickup_body_hotkey_supported: cfg!(windows),
+            pickup_body_hotkey: PickupBodyHotkeyStatus::default(),
         })
         .expect("desktop info should serialize");
         assert_eq!(
@@ -727,6 +741,18 @@ mod tests {
             serde_json::Value::Bool(cfg!(windows))
         );
         assert!(value.get("encounter_hotkeys_supported").is_none());
+        assert_eq!(
+            value["pickupBodyHotkeySupported"],
+            serde_json::Value::Bool(cfg!(windows))
+        );
+        assert!(value.get("pickup_body_hotkey_supported").is_none());
+        assert_eq!(value["pickupBodyHotkey"]["enabled"], false);
+        assert_eq!(value["pickupBodyHotkey"]["configured"], false);
+        assert_eq!(value["pickupBodyHotkey"]["gameFocused"], false);
+        assert_eq!(value["pickupBodyHotkey"]["armed"], false);
+        assert_eq!(value["pickupBodyHotkey"]["capturedCount"], 0);
+        assert_eq!(value["pickupBodyHotkey"]["emittedCount"], 0);
+        assert_eq!(value["pickupBodyHotkey"]["lastError"], "none");
     }
 
     #[test]
