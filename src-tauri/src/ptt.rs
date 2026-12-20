@@ -4,6 +4,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
 
+use crate::security::is_companion_origin;
 use crate::tray::TrayState;
 
 pub const TARGET_GAME_PROCESS: &str = "TheIsleClient-Win64-Shipping.exe";
@@ -29,6 +30,18 @@ pub struct PttConfig {
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 pub struct PttEventPayload {
     pub pressed: bool,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum EncounterHotkeyKind {
+    Forensics,
+    CallMatch,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+pub struct EncounterHotkeyPayload {
+    pub kind: EncounterHotkeyKind,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -314,6 +327,99 @@ impl MapZoomState {
     }
 }
 
+#[derive(Debug, Default)]
+pub struct EncounterHotkeyState {
+    forensics: Option<PttCombo>,
+    call_match: Option<PttCombo>,
+    forensics_primary_down: bool,
+    call_match_primary_down: bool,
+    awaiting_release: bool,
+}
+
+impl EncounterHotkeyState {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn configure(
+        &mut self,
+        forensics_active: bool,
+        call_match_active: bool,
+        forensics_key: &str,
+        call_match_key: &str,
+    ) {
+        let next_forensics = forensics_active
+            .then(|| parse_ptt_combo(forensics_key))
+            .flatten();
+        let next_call_match = call_match_active
+            .then(|| parse_ptt_combo(call_match_key))
+            .flatten();
+        let changed = self.forensics != next_forensics || self.call_match != next_call_match;
+
+        if changed {
+            self.awaiting_release = true;
+            self.forensics_primary_down = false;
+            self.call_match_primary_down = false;
+        }
+        self.forensics = next_forensics;
+        self.call_match = next_call_match;
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.forensics.is_some() || self.call_match.is_some()
+    }
+
+    pub fn current_combos(&self) -> (Option<PttCombo>, Option<PttCombo>) {
+        if self.is_active() {
+            (self.forensics.clone(), self.call_match.clone())
+        } else {
+            (None, None)
+        }
+    }
+
+    pub fn poll(
+        &mut self,
+        forensics_primary_down: bool,
+        call_match_primary_down: bool,
+        forensics_down: bool,
+        call_match_down: bool,
+        game_focused: bool,
+    ) -> Vec<EncounterHotkeyKind> {
+        if !self.is_active() {
+            self.forensics_primary_down = false;
+            self.call_match_primary_down = false;
+            return Vec::new();
+        }
+
+        if !game_focused {
+            if forensics_primary_down || call_match_primary_down {
+                self.awaiting_release = true;
+            }
+            self.forensics_primary_down = false;
+            self.call_match_primary_down = false;
+            return Vec::new();
+        }
+
+        if self.awaiting_release {
+            if !forensics_primary_down && !call_match_primary_down {
+                self.awaiting_release = false;
+            }
+            return Vec::new();
+        }
+
+        let mut triggered = Vec::with_capacity(2);
+        if forensics_down && forensics_primary_down && !self.forensics_primary_down {
+            triggered.push(EncounterHotkeyKind::Forensics);
+        }
+        if call_match_down && call_match_primary_down && !self.call_match_primary_down {
+            triggered.push(EncounterHotkeyKind::CallMatch);
+        }
+        self.forensics_primary_down = forensics_primary_down;
+        self.call_match_primary_down = call_match_primary_down;
+        triggered
+    }
+}
+
 pub struct PttController {
     inner: Arc<(Mutex<PttShared>, Condvar)>,
 }
@@ -321,6 +427,7 @@ pub struct PttController {
 struct PttShared {
     state: PttState,
     zoom: MapZoomState,
+    encounter: EncounterHotkeyState,
     stopped: bool,
 }
 
@@ -330,6 +437,7 @@ impl PttController {
             Mutex::new(PttShared {
                 state: PttState::new(),
                 zoom: MapZoomState::new(),
+                encounter: EncounterHotkeyState::new(),
                 stopped: false,
             }),
             Condvar::new(),
@@ -376,6 +484,25 @@ impl PttController {
         }
     }
 
+    pub fn configure_encounter_hotkeys(
+        &self,
+        forensics_active: bool,
+        call_match_active: bool,
+        forensics_key: &str,
+        call_match_key: &str,
+    ) {
+        let (lock, cvar) = &*self.inner;
+        if let Ok(mut shared) = lock.lock() {
+            shared.encounter.configure(
+                forensics_active,
+                call_match_active,
+                forensics_key,
+                call_match_key,
+            );
+            cvar.notify_all();
+        }
+    }
+
     pub fn stop(&self) {
         let (lock, cvar) = &*self.inner;
         if let Ok(mut shared) = lock.lock() {
@@ -394,6 +521,19 @@ impl Drop for PttController {
 fn emit_transition(app: &AppHandle, transition: PttTransition) {
     let pressed = matches!(transition, PttTransition::Pressed);
     let _ = app.emit("desktop-ptt", PttEventPayload { pressed });
+}
+
+fn emit_encounter_hotkey(app: &AppHandle, kind: EncounterHotkeyKind) {
+    let Some(main) = app.get_webview_window("main") else {
+        return;
+    };
+    let Ok(url) = main.url() else {
+        return;
+    };
+    if !is_companion_origin(&url) {
+        return;
+    }
+    let _ = app.emit_to("main", "encounter-hotkey", EncounterHotkeyPayload { kind });
 }
 
 fn is_combo_down(combo: &PttCombo, allow_numpad_alias: bool) -> bool {
@@ -415,6 +555,59 @@ fn is_combo_down(combo: &PttCombo, allow_numpad_alias: bool) -> bool {
     false
 }
 
+fn is_combo_down_exact(combo: &PttCombo) -> bool {
+    if !modifiers_match_exactly(combo) {
+        return false;
+    }
+    is_vk_down(combo.key_vk)
+}
+
+fn is_primary_key_down(combo: &PttCombo) -> bool {
+    match combo.key_vk {
+        0x10 => is_vk_down(0x10) || is_vk_down(0xA0) || is_vk_down(0xA1),
+        0x11 => is_vk_down(0x11) || is_vk_down(0xA2) || is_vk_down(0xA3),
+        0x12 => is_vk_down(0x12) || is_vk_down(0xA4) || is_vk_down(0xA5),
+        _ => is_vk_down(combo.key_vk),
+    }
+}
+
+fn modifiers_match_exactly(combo: &PttCombo) -> bool {
+    modifiers_match_exactly_with(combo, is_vk_down)
+}
+
+fn modifiers_match_exactly_with(combo: &PttCombo, is_down: impl Fn(u16) -> bool) -> bool {
+    const FAMILIES: [(u16, u16, u16); 3] = [
+        (0x11, 0xA2, 0xA3), // Ctrl, LeftCtrl, RightCtrl
+        (0x10, 0xA0, 0xA1), // Shift, LeftShift, RightShift
+        (0x12, 0xA4, 0xA5), // Alt, LeftAlt, RightAlt
+    ];
+
+    FAMILIES.into_iter().all(|(generic, left, right)| {
+        // A modifier used as the primary key is allowed to be down without
+        // also being declared as a modifier in the combo.
+        let key_is_left = combo.key_vk == left;
+        let key_is_right = combo.key_vk == right;
+        let key_is_generic = combo.key_vk == generic;
+        let generic_requested = combo.modifiers.contains(&generic);
+        let left_requested = combo.modifiers.contains(&left);
+        let right_requested = combo.modifiers.contains(&right);
+        let left_down = is_down(left) && (!key_is_left || left_requested);
+        let right_down = is_down(right) && (!key_is_right || right_requested);
+
+        if generic_requested {
+            (left_down || right_down || is_down(generic))
+                && (!left_requested || left_down)
+                && (!right_requested || right_down)
+        } else if left_requested || right_requested {
+            left_down == left_requested && right_down == right_requested
+        } else if key_is_generic {
+            left_down || right_down || is_down(generic)
+        } else {
+            !left_down && !right_down
+        }
+    })
+}
+
 fn watcher_loop(app: AppHandle, inner: Arc<(Mutex<PttShared>, Condvar)>) {
     let (lock, cvar) = &*inner;
     let mut guard = lock.lock().expect("PTT state mutex poisoned");
@@ -423,7 +616,13 @@ fn watcher_loop(app: AppHandle, inner: Arc<(Mutex<PttShared>, Condvar)>) {
         let ptt_combo = guard.state.current_combo();
         let game_only = guard.state.game_only();
         let (zoom_in, zoom_out) = guard.zoom.current_combos();
-        if ptt_combo.is_none() && zoom_in.is_none() && zoom_out.is_none() {
+        let (forensics, call_match) = guard.encounter.current_combos();
+        if ptt_combo.is_none()
+            && zoom_in.is_none()
+            && zoom_out.is_none()
+            && forensics.is_none()
+            && call_match.is_none()
+        {
             guard = cvar.wait(guard).expect("PTT state mutex poisoned");
             continue;
         }
@@ -440,8 +639,16 @@ fn watcher_loop(app: AppHandle, inner: Arc<(Mutex<PttShared>, Condvar)>) {
             let alias = zoom_in.as_ref().is_none_or(|i| i.key_vk != 0x6D);
             is_combo_down(c, alias)
         });
+        let forensics_down = forensics.as_ref().is_some_and(is_combo_down_exact);
+        let call_match_down = call_match.as_ref().is_some_and(is_combo_down_exact);
+        let forensics_primary_down = forensics.as_ref().is_some_and(is_primary_key_down);
+        let call_match_primary_down = call_match.as_ref().is_some_and(is_primary_key_down);
 
-        let need_focus = (ptt_combo.is_some() && game_only) || in_down || out_down;
+        let need_focus = (ptt_combo.is_some() && game_only)
+            || in_down
+            || out_down
+            || forensics.is_some()
+            || call_match.is_some();
         let game_focused = if need_focus {
             is_the_isle_foreground()
         } else {
@@ -463,6 +670,17 @@ fn watcher_loop(app: AppHandle, inner: Arc<(Mutex<PttShared>, Condvar)>) {
         } else {
             None
         };
+        let encounter_events = if guard.encounter.current_combos() == (forensics, call_match) {
+            guard.encounter.poll(
+                forensics_primary_down,
+                call_match_primary_down,
+                forensics_down,
+                call_match_down,
+                game_focused,
+            )
+        } else {
+            Vec::new()
+        };
         drop(guard);
 
         if let Some(t) = transition {
@@ -473,6 +691,9 @@ fn watcher_loop(app: AppHandle, inner: Arc<(Mutex<PttShared>, Condvar)>) {
                 tray.step_map_zoom(&app, matches!(dir, ZoomDirection::In));
             }
         }
+        for kind in encounter_events {
+            emit_encounter_hotkey(&app, kind);
+        }
 
         guard = lock.lock().expect("PTT state mutex poisoned");
         if guard.stopped {
@@ -480,8 +701,9 @@ fn watcher_loop(app: AppHandle, inner: Arc<(Mutex<PttShared>, Condvar)>) {
         }
         let ptt_armed = guard.state.is_armed();
         let zoom_active = guard.zoom.is_active();
-        if ptt_armed || zoom_active {
-            let interval = if ptt_armed {
+        let encounter_active = guard.encounter.is_active();
+        if ptt_armed || zoom_active || encounter_active {
+            let interval = if ptt_armed || encounter_active {
                 POLL_INTERVAL
             } else {
                 Duration::from_millis(25)
@@ -560,6 +782,10 @@ pub(crate) fn is_the_isle_foreground() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn modifiers_match_keys(combo: &PttCombo, keys: &[u16]) -> bool {
+        modifiers_match_exactly_with(combo, |vk| keys.contains(&vk))
+    }
 
     #[test]
     fn maps_all_supported_keys_to_expected_virtual_keys() {
@@ -704,5 +930,125 @@ mod tests {
         zoom.configure_zoom(false, "Equal", "Minus");
         assert!(!zoom.is_active());
         assert_eq!(zoom.poll_zoom(true, false, true), None);
+    }
+
+    #[test]
+    fn encounter_hotkeys_support_i_and_modifier_combinations() {
+        let forensics = parse_ptt_combo("I").expect("I should remain supported");
+        let call_match = parse_ptt_combo("Ctrl+Shift+F7").expect("combo should parse");
+        assert_eq!(forensics.key_vk, 0x49);
+        assert_eq!(call_match.key_vk, 0x76);
+        assert_eq!(call_match.modifiers, vec![0x11, 0x10]);
+    }
+
+    #[test]
+    fn encounter_modifier_matching_requires_the_exact_modifier_set() {
+        let combo = parse_ptt_combo("Ctrl+Shift+I").expect("combo should parse");
+        assert!(modifiers_match_keys(&combo, &[0xA2, 0xA1]));
+        assert!(modifiers_match_keys(&combo, &[0xA3, 0xA0]));
+        assert!(!modifiers_match_keys(&combo, &[0xA2]));
+        assert!(!modifiers_match_keys(&combo, &[0xA2, 0xA1, 0xA4]));
+
+        let left_ctrl = parse_ptt_combo("LeftCtrl+I").expect("combo should parse");
+        assert!(modifiers_match_keys(&left_ctrl, &[0xA2]));
+        assert!(!modifiers_match_keys(&left_ctrl, &[0xA2, 0xA3]));
+        assert!(!modifiers_match_keys(&left_ctrl, &[0xA3]));
+
+        let plain = parse_ptt_combo("I").expect("combo should parse");
+        assert!(modifiers_match_keys(&plain, &[]));
+        assert!(!modifiers_match_keys(&plain, &[0xA2]));
+    }
+
+    #[test]
+    fn encounter_hotkeys_trigger_once_per_press_and_wait_for_release_after_rebind() {
+        let mut hotkeys = EncounterHotkeyState::new();
+        hotkeys.configure(true, true, "I", "F7");
+
+        // Active during initial configuration but never triggers a held key.
+        assert!(hotkeys.poll(true, false, true, false, true).is_empty());
+        assert!(hotkeys.poll(false, false, false, false, true).is_empty());
+        assert_eq!(
+            hotkeys.poll(true, false, true, false, true),
+            vec![EncounterHotkeyKind::Forensics]
+        );
+        assert!(hotkeys.poll(false, false, false, false, true).is_empty());
+        assert_eq!(
+            hotkeys.poll(true, false, true, false, true),
+            vec![EncounterHotkeyKind::Forensics]
+        );
+        assert!(hotkeys.poll(true, false, true, false, true).is_empty());
+        assert!(hotkeys.poll(false, false, false, false, true).is_empty());
+
+        assert_eq!(
+            hotkeys.poll(false, true, false, true, true),
+            vec![EncounterHotkeyKind::CallMatch]
+        );
+        assert!(hotkeys.poll(false, true, false, true, true).is_empty());
+
+        hotkeys.configure(true, true, "Ctrl+I", "F7");
+        assert!(hotkeys.poll(true, false, false, false, true).is_empty());
+        assert!(hotkeys.poll(false, false, false, false, true).is_empty());
+        assert_eq!(
+            hotkeys.poll(true, false, true, false, true),
+            vec![EncounterHotkeyKind::Forensics]
+        );
+        assert!(hotkeys.poll(false, false, false, false, true).is_empty());
+        assert_eq!(
+            hotkeys.poll(true, false, true, false, true),
+            vec![EncounterHotkeyKind::Forensics]
+        );
+    }
+
+    #[test]
+    fn encounter_hotkeys_require_game_focus_and_release_before_refocus() {
+        let mut hotkeys = EncounterHotkeyState::new();
+        hotkeys.configure(true, true, "I", "F7");
+        assert!(hotkeys.poll(false, false, false, false, true).is_empty());
+        assert!(hotkeys.poll(true, false, true, false, false).is_empty());
+        assert!(hotkeys.poll(true, false, true, false, true).is_empty());
+        assert!(hotkeys.poll(false, false, false, false, true).is_empty());
+        assert_eq!(
+            hotkeys.poll(true, false, true, false, true),
+            vec![EncounterHotkeyKind::Forensics]
+        );
+    }
+
+    #[test]
+    fn encounter_hotkeys_remain_active_when_overlay_and_notices_are_disabled() {
+        let mut hotkeys = EncounterHotkeyState::new();
+        hotkeys.configure(true, true, "I", "F7");
+        assert!(hotkeys.poll(false, false, false, false, true).is_empty());
+        assert_eq!(
+            hotkeys.poll(true, false, true, false, true),
+            vec![EncounterHotkeyKind::Forensics]
+        );
+        assert!(hotkeys.poll(false, false, false, false, true).is_empty());
+        assert_eq!(
+            hotkeys.poll(false, true, false, true, true),
+            vec![EncounterHotkeyKind::CallMatch]
+        );
+    }
+
+    #[test]
+    fn encounter_hotkey_modifier_churn_cannot_retrigger_a_held_primary_key() {
+        let mut hotkeys = EncounterHotkeyState::new();
+        hotkeys.configure(true, true, "Ctrl+I", "F7");
+        assert!(hotkeys.poll(false, false, false, false, true).is_empty());
+
+        // A chord only fires when its primary key goes down with exact modifiers.
+        assert!(hotkeys.poll(true, false, false, false, true).is_empty());
+        assert!(hotkeys.poll(true, false, true, false, true).is_empty());
+        assert!(hotkeys.poll(true, false, false, false, true).is_empty());
+        assert!(hotkeys.poll(true, false, true, false, true).is_empty());
+
+        assert!(hotkeys.poll(false, false, false, false, true).is_empty());
+        assert_eq!(
+            hotkeys.poll(true, false, true, false, true),
+            vec![EncounterHotkeyKind::Forensics]
+        );
+
+        // Releasing and pressing a modifier while I stays down must not repeat.
+        assert!(hotkeys.poll(true, false, false, false, true).is_empty());
+        assert!(hotkeys.poll(true, false, true, false, true).is_empty());
     }
 }

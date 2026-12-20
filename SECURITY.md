@@ -19,12 +19,16 @@ This document describes the security model, permission boundaries, and vulnerabi
   - **Opened externally:** Any other clean `https://` link (such as Twitch or external community links) is intercepted in `on_navigation` and `on_new_window` and opened in your default system browser via `tauri-plugin-opener` (`open_js_links_on_click(false)`).
   - **Blocked outright:** Plaintext `http://` (including `localhost`/`127.0.0.1`), `file://`, `javascript:`, `data:`, `blob:`, `vbscript:`, `ftp://`, malformed URLs, and any URL containing `user:pass@` authority credentials are blocked.
 
-## Global Push-to-Talk & Game Isolation (`src-tauri/src/ptt.rs`)
+## Keyboard Polling & Game Isolation (`src-tauri/src/ptt.rs`)
 
 - **Minimal Key Watching:**
-  - The `fated-ptt-watcher` thread sleeps on a `Condvar` whenever Push to Talk is disarmed. Navigating away from `/voice` immediately disarms PTT (`on_page_load`) and resets tray voice state.
+  - Navigating away from `/voice` immediately disarms PTT (`on_page_load`) and resets tray voice state. The watcher sleeps when PTT, map zoom, and encounter shortcuts are all inactive.
   - While armed, `GetAsyncKeyState` polls **only** the single virtual-key/modifier combo configured by the user (every 10 ms), using an `awaiting_release_before_arm` guard so holding a key while arming cannot latch the mic open.
-  - It never installs a global keyboard hook (`SetWindowsHookEx`), never logs or buffers arbitrary keystrokes, and emits only a boolean `{ pressed }` state to the companion page.
+  - It never installs a global keyboard hook (`SetWindowsHookEx`), never logs or buffers arbitrary keystrokes, and emits only a boolean `{ pressed }` state to the companion page while PTT is armed.
+- **Encounter Shortcuts:**
+  - While The Isle is foreground, the same watcher polls only the configured forensics and call-match combos, even when overlays are hidden. Each fires once when the primary key goes down with the exact modifier set and waits for release after a focus or binding change.
+  - The origin-checked `get_desktop_info` command reports `overlayAvailable` only when the game is foreground, notices and overlay visibility are enabled, the native overlay window is visible, and message delivery is set to `auto`.
+  - It emits only `{ kind: "forensics" | "callMatch" }` to the `main` window, and only while that window's current URL passes the companion-origin check. No shortcut is emitted while Steam sign-in or another origin is loaded.
 - **Process Focus Check (`game_only` mode):**
   - When "Only when The Isle is focused" is enabled, `is_the_isle_foreground()` inspects the foreground window's PID via `GetForegroundWindow`, `GetWindowThreadProcessId`, `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, ...)`, and `QueryFullProcessImageNameW` strictly to match the executable basename `TheIsleClient-Win64-Shipping.exe` (case-insensitively).
 - **No Game File or Memory Modification:**

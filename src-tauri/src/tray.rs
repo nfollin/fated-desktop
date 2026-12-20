@@ -94,6 +94,9 @@ pub struct OverlayPrefs {
     pub map_zoom: f64,
     pub zoom_in_key: String,
     pub zoom_out_key: String,
+    pub call_match_key: String,
+    pub forensics_key: String,
+    pub message_delivery: String,
     pub close_behavior: String,
 }
 
@@ -109,6 +112,9 @@ impl Default for OverlayPrefs {
             map_zoom: 3.5,
             zoom_in_key: "Equal".to_string(),
             zoom_out_key: "Minus".to_string(),
+            call_match_key: "F7".to_string(),
+            forensics_key: "F8".to_string(),
+            message_delivery: "auto".to_string(),
             close_behavior: "exit".to_string(),
         }
     }
@@ -139,6 +145,15 @@ impl OverlayPrefs {
             } else {
                 "Minus".to_string()
             };
+        }
+        if crate::ptt::parse_ptt_combo(&self.call_match_key).is_none() {
+            self.call_match_key = "F7".to_string();
+        }
+        if crate::ptt::parse_ptt_combo(&self.forensics_key).is_none() {
+            self.forensics_key = "F8".to_string();
+        }
+        if !matches!(self.message_delivery.as_str(), "auto" | "system") {
+            self.message_delivery = "auto".to_string();
         }
         if !matches!(self.close_behavior.as_str(), "tray" | "exit") {
             self.close_behavior = "exit".to_string();
@@ -219,6 +234,18 @@ pub fn effective_overlay_visibility(prefs: &OverlayPrefs, game_open: bool) -> (b
     (prefs.voice_status || prefs.notices, prefs.map)
 }
 
+pub fn overlay_available(
+    prefs: &OverlayPrefs,
+    game_foreground: bool,
+    window_visible: bool,
+) -> bool {
+    prefs.message_delivery == "auto"
+        && prefs.visible
+        && prefs.notices
+        && game_foreground
+        && window_visible
+}
+
 pub fn apply_overlay_prefs(app: &AppHandle, prefs: &OverlayPrefs) {
     let game_open = app
         .try_state::<TrayState>()
@@ -241,9 +268,10 @@ pub fn apply_overlay_prefs(app: &AppHandle, prefs: &OverlayPrefs) {
         let scale = overlay.scale_factor().unwrap_or(1.0);
         let margin = (16.0 * scale).round() as i32;
         let top_margin = (38.0 * scale).round() as i32;
-        let size = overlay
-            .outer_size()
-            .unwrap_or(tauri::PhysicalSize::new((360.0 * scale) as u32, (84.0 * scale) as u32));
+        let size = overlay.outer_size().unwrap_or(tauri::PhysicalSize::new(
+            (360.0 * scale) as u32,
+            (156.0 * scale) as u32,
+        ));
         voice_height_px = size.height as i32;
         if let Ok(Some(monitor)) = overlay.current_monitor().or_else(|_| overlay.primary_monitor()) {
             let area = monitor.work_area();
@@ -312,6 +340,12 @@ pub fn apply_overlay_prefs(app: &AppHandle, prefs: &OverlayPrefs) {
 
     if let Some(ptt) = app.try_state::<crate::ptt::PttController>() {
         ptt.configure_zoom(map_visible, &prefs.zoom_in_key, &prefs.zoom_out_key);
+        ptt.configure_encounter_hotkeys(
+            game_open,
+            game_open,
+            &prefs.forensics_key,
+            &prefs.call_match_key,
+        );
     }
 }
 
@@ -847,6 +881,9 @@ mod tests {
         assert_eq!(sanitized.map_zoom, 3.5);
         assert_eq!(sanitized.zoom_in_key, "Equal");
         assert_eq!(sanitized.zoom_out_key, "Minus");
+        assert_eq!(sanitized.call_match_key, "F7");
+        assert_eq!(sanitized.forensics_key, "F8");
+        assert_eq!(sanitized.message_delivery, "auto");
         assert_eq!(sanitized.close_behavior, "exit");
 
         let invalid = OverlayPrefs {
@@ -859,6 +896,9 @@ mod tests {
             map_zoom: 999.0,
             zoom_in_key: "Enter".into(),
             zoom_out_key: "Equal".into(),
+            call_match_key: "Enter".into(),
+            forensics_key: "Ctrl+".into(),
+            message_delivery: "overlay-only".into(),
             close_behavior: "hibernate".into(),
         }
         .sanitized();
@@ -866,6 +906,9 @@ mod tests {
         assert_eq!(invalid.map_zoom, 12.0);
         assert_eq!(invalid.zoom_in_key, "Equal");
         assert_eq!(invalid.zoom_out_key, "Minus");
+        assert_eq!(invalid.call_match_key, "F7");
+        assert_eq!(invalid.forensics_key, "F8");
+        assert_eq!(invalid.message_delivery, "auto");
         assert_eq!(invalid.close_behavior, "exit");
 
         let exit_pref = OverlayPrefs {
@@ -881,6 +924,32 @@ mod tests {
         }
         .sanitized();
         assert_eq!(tray_pref.close_behavior, "tray");
+    }
+
+    #[test]
+    fn encounter_hotkey_preferences_default_round_trip_and_preserve_valid_bindings() {
+        let defaults = OverlayPrefs::default();
+        assert_eq!(defaults.call_match_key, "F7");
+        assert_eq!(defaults.forensics_key, "F8");
+        assert_eq!(defaults.message_delivery, "auto");
+        let round_trip: OverlayPrefs =
+            serde_json::from_str(&serde_json::to_string(&defaults).expect("serialize prefs"))
+                .expect("deserialize prefs");
+        assert_eq!(round_trip, defaults);
+
+        let legacy: OverlayPrefs = serde_json::from_str(r#"{"visible":true}"#)
+            .expect("legacy preferences should gain encounter defaults");
+        assert_eq!(legacy.call_match_key, "F7");
+        assert_eq!(legacy.forensics_key, "F8");
+
+        let custom: OverlayPrefs = serde_json::from_str(
+            r#"{"forensicsKey":"I","callMatchKey":"Ctrl+Shift+F7","messageDelivery":"system"}"#,
+        )
+        .expect("valid encounter bindings should parse");
+        let custom = custom.sanitized();
+        assert_eq!(custom.forensics_key, "I");
+        assert_eq!(custom.call_match_key, "Ctrl+Shift+F7");
+        assert_eq!(custom.message_delivery, "system");
     }
 
     #[test]
@@ -959,5 +1028,31 @@ mod tests {
             effective_overlay_visibility(&all_elements_off, true),
             (false, false)
         );
+    }
+
+    #[test]
+    fn reports_overlay_availability_only_for_visible_auto_delivery() {
+        let prefs = OverlayPrefs::default();
+        assert!(overlay_available(&prefs, true, true));
+        assert!(!overlay_available(&prefs, false, true));
+        assert!(!overlay_available(&prefs, true, false));
+
+        let hidden = OverlayPrefs {
+            visible: false,
+            ..OverlayPrefs::default()
+        };
+        assert!(!overlay_available(&hidden, true, true));
+
+        let notices_off = OverlayPrefs {
+            notices: false,
+            ..OverlayPrefs::default()
+        };
+        assert!(!overlay_available(&notices_off, true, true));
+
+        let system = OverlayPrefs {
+            message_delivery: "system".into(),
+            ..OverlayPrefs::default()
+        };
+        assert!(!overlay_available(&system, true, true));
     }
 }
