@@ -99,6 +99,7 @@ pub struct OverlayPrefs {
     pub zoom_out_key: String,
     pub call_match_key: String,
     pub forensics_key: String,
+    pub pickup_body_key: Option<String>,
     pub message_delivery: String,
     pub close_behavior: String,
 }
@@ -117,6 +118,7 @@ impl Default for OverlayPrefs {
             zoom_out_key: "Minus".to_string(),
             call_match_key: "F7".to_string(),
             forensics_key: "F8".to_string(),
+            pickup_body_key: None,
             message_delivery: "auto".to_string(),
             close_behavior: "exit".to_string(),
         }
@@ -155,6 +157,13 @@ impl OverlayPrefs {
         if crate::ptt::parse_ptt_combo(&self.forensics_key).is_none() {
             self.forensics_key = "F8".to_string();
         }
+        if self
+            .pickup_body_key
+            .as_deref()
+            .is_some_and(|key| crate::ptt::parse_ptt_combo(key).is_none())
+        {
+            self.pickup_body_key = None;
+        }
         if !matches!(self.message_delivery.as_str(), "auto" | "system") {
             self.message_delivery = "auto".to_string();
         }
@@ -169,12 +178,21 @@ impl OverlayPrefs {
         self.zoom_out_key = canonicalize_binding(&self.zoom_out_key, "zoomOutKey")?;
         self.forensics_key = canonicalize_binding(&self.forensics_key, "forensicsKey")?;
         self.call_match_key = canonicalize_binding(&self.call_match_key, "callMatchKey")?;
+        self.pickup_body_key = self
+            .pickup_body_key
+            .as_deref()
+            .map(|key| canonicalize_binding(key, "pickupBodyKey"))
+            .transpose()?;
 
         let zoom_in = parse_ptt_combo(&self.zoom_in_key).expect("validated zoom-in binding");
         let zoom_out = parse_ptt_combo(&self.zoom_out_key).expect("validated zoom-out binding");
         let forensics = parse_ptt_combo(&self.forensics_key).expect("validated forensics binding");
         let call_match =
             parse_ptt_combo(&self.call_match_key).expect("validated call-match binding");
+        let pickup_body = self
+            .pickup_body_key
+            .as_deref()
+            .map(|key| parse_ptt_combo(key).expect("validated pickup-body binding"));
 
         if exact_combos_overlap(&forensics, &call_match) {
             return Err("encounter_hotkeys_conflict".into());
@@ -185,6 +203,14 @@ impl OverlayPrefs {
             || exact_combo_overlaps_zoom(&call_match, &zoom_out, zoom_in.key_vk != 0x6D)
         {
             return Err("encounter_zoom_hotkeys_conflict".into());
+        }
+        if pickup_body.as_ref().is_some_and(|pickup| {
+            exact_combos_overlap(pickup, &forensics)
+                || exact_combos_overlap(pickup, &call_match)
+                || exact_combo_overlaps_zoom(pickup, &zoom_in, zoom_out.key_vk != 0x6B)
+                || exact_combo_overlaps_zoom(pickup, &zoom_out, zoom_in.key_vk != 0x6D)
+        }) {
+            return Err("pickup_body_hotkey_conflict".into());
         }
         if zoom_in.key_vk == zoom_out.key_vk {
             return Err("map_zoom_hotkeys_conflict".into());
@@ -310,6 +336,7 @@ fn sanitize_loaded_preferences(prefs: OverlayPrefs) -> OverlayPrefs {
         zoom_out_key: defaults.zoom_out_key,
         forensics_key: defaults.forensics_key,
         call_match_key: defaults.call_match_key,
+        pickup_body_key: None,
         ..prefs
     }
 }
@@ -409,6 +436,8 @@ fn try_apply_overlay_prefs(app: &AppHandle, prefs: &OverlayPrefs) -> Result<(), 
             &prefs.forensics_key,
             &prefs.call_match_key,
         );
+        ptt.configure_pickup_body_hotkey(prefs.pickup_body_key.as_deref())
+            .map_err(str::to_string)?;
     }
 
     let overlay = app
@@ -798,8 +827,13 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayState> {
     let show_item = MenuItem::with_id(app, "show", "Show", true, None::<&str>)?;
     let popout_map_item =
         MenuItem::with_id(app, "popout_map", "Pop out Gateway map", true, None::<&str>)?;
-    let popout_voice_item =
-        MenuItem::with_id(app, "popout_voice", "Pop out Voice mixer", true, None::<&str>)?;
+    let popout_voice_item = MenuItem::with_id(
+        app,
+        "popout_voice",
+        "Pop out Voice mixer",
+        true,
+        None::<&str>,
+    )?;
     let toggle_mute_item =
         MenuItem::with_id(app, "toggle_mute", "Toggle Mute", false, None::<&str>)?;
     let toggle_deafen_item =
@@ -1115,6 +1149,7 @@ mod tests {
             zoom_out_key: "Equal".into(),
             call_match_key: "Enter".into(),
             forensics_key: "Ctrl+".into(),
+            pickup_body_key: Some("Enter".into()),
             message_delivery: "overlay-only".into(),
             close_behavior: "hibernate".into(),
         }
@@ -1125,6 +1160,7 @@ mod tests {
         assert_eq!(invalid.zoom_out_key, "Minus");
         assert_eq!(invalid.call_match_key, "F7");
         assert_eq!(invalid.forensics_key, "F8");
+        assert_eq!(invalid.pickup_body_key, None);
         assert_eq!(invalid.message_delivery, "auto");
         assert_eq!(invalid.close_behavior, "exit");
 
@@ -1148,6 +1184,7 @@ mod tests {
         let defaults = OverlayPrefs::default();
         assert_eq!(defaults.call_match_key, "F7");
         assert_eq!(defaults.forensics_key, "F8");
+        assert_eq!(defaults.pickup_body_key, None);
         assert_eq!(defaults.message_delivery, "auto");
         let round_trip: OverlayPrefs =
             serde_json::from_str(&serde_json::to_string(&defaults).expect("serialize prefs"))
@@ -1158,9 +1195,10 @@ mod tests {
             .expect("legacy preferences should gain encounter defaults");
         assert_eq!(legacy.call_match_key, "F7");
         assert_eq!(legacy.forensics_key, "F8");
+        assert_eq!(legacy.pickup_body_key, None);
 
         let custom: OverlayPrefs = serde_json::from_str(
-            r#"{"forensicsKey":"I","callMatchKey":"Ctrl+Shift+F7","messageDelivery":"system"}"#,
+            r#"{"forensicsKey":"I","callMatchKey":"Ctrl+Shift+F7","pickupBodyKey":"Shift+Ctrl+G","messageDelivery":"system"}"#,
         )
         .expect("valid encounter bindings should parse");
         let custom = custom
@@ -1168,6 +1206,7 @@ mod tests {
             .expect("valid custom bindings should be retained");
         assert_eq!(custom.forensics_key, "I");
         assert_eq!(custom.call_match_key, "Ctrl+Shift+F7");
+        assert_eq!(custom.pickup_body_key.as_deref(), Some("Ctrl+Shift+G"));
         assert_eq!(custom.message_delivery, "system");
     }
 
@@ -1184,6 +1223,7 @@ mod tests {
         assert_eq!(loaded.call_match_key, "F7");
         assert_eq!(loaded.zoom_in_key, "Equal");
         assert_eq!(loaded.zoom_out_key, "Minus");
+        assert_eq!(loaded.pickup_body_key, None);
     }
 
     #[test]
@@ -1227,6 +1267,53 @@ mod tests {
         assert_eq!(
             unsupported.validated_for_save().unwrap_err(),
             "unsupported_forensicsKey"
+        );
+
+        let unsupported_pickup = OverlayPrefs {
+            pickup_body_key: Some("Enter".into()),
+            ..OverlayPrefs::default()
+        };
+        assert_eq!(
+            unsupported_pickup.validated_for_save().unwrap_err(),
+            "unsupported_pickupBodyKey"
+        );
+
+        let duplicate_pickup = OverlayPrefs {
+            pickup_body_key: Some("I".into()),
+            forensics_key: "I".into(),
+            ..OverlayPrefs::default()
+        };
+        assert_eq!(
+            duplicate_pickup.validated_for_save().unwrap_err(),
+            "pickup_body_hotkey_conflict"
+        );
+
+        let reverse_duplicate_pickup = OverlayPrefs {
+            forensics_key: "G".into(),
+            pickup_body_key: Some("G".into()),
+            ..OverlayPrefs::default()
+        };
+        assert_eq!(
+            reverse_duplicate_pickup.validated_for_save().unwrap_err(),
+            "pickup_body_hotkey_conflict"
+        );
+
+        let pickup_over_zoom = OverlayPrefs {
+            pickup_body_key: Some("Equal".into()),
+            ..OverlayPrefs::default()
+        };
+        assert_eq!(
+            pickup_over_zoom.validated_for_save().unwrap_err(),
+            "pickup_body_hotkey_conflict"
+        );
+
+        let pickup_over_zoom_alias = OverlayPrefs {
+            pickup_body_key: Some("NumpadAdd".into()),
+            ..OverlayPrefs::default()
+        };
+        assert_eq!(
+            pickup_over_zoom_alias.validated_for_save().unwrap_err(),
+            "pickup_body_hotkey_conflict"
         );
 
         let default_zoom_alias = OverlayPrefs {
@@ -1285,6 +1372,58 @@ mod tests {
         assert_eq!(prefs.zoom_out_key, "Backslash");
         assert_eq!(prefs.forensics_key, "NumpadAdd");
         assert_eq!(prefs.call_match_key, call_match_key);
+    }
+
+    #[test]
+    fn pickup_body_binding_is_independent_of_overlay_visibility() {
+        let prefs = OverlayPrefs {
+            visible: false,
+            pickup_body_key: Some("Ctrl+G".into()),
+            ..OverlayPrefs::default()
+        }
+        .validated_for_save()
+        .expect("valid pickup binding should remain configured with the overlay hidden");
+        assert_eq!(prefs.pickup_body_key.as_deref(), Some("Ctrl+G"));
+        assert_eq!(effective_overlay_visibility(&prefs, true), (false, false));
+    }
+
+    #[test]
+    fn ptt_conflict_rejects_pickup_preference_and_keeps_last_valid_value() {
+        let mut current = OverlayPrefs::default();
+        let previous = current.clone();
+        let pickup = OverlayPrefs {
+            pickup_body_key: Some("Ctrl+G".into()),
+            ..previous.clone()
+        };
+        let ptt_combo = crate::ptt::parse_ptt_combo("G").expect("PTT binding should parse");
+        let mut persisted = false;
+
+        let result = commit_overlay_prefs(
+            &mut current,
+            pickup,
+            |prefs| {
+                let conflicts = prefs
+                    .pickup_body_key
+                    .as_deref()
+                    .and_then(crate::ptt::parse_ptt_combo)
+                    .is_some_and(|pickup| {
+                        crate::ptt::pickup_combo_overlaps_ptt(&pickup, &ptt_combo)
+                    });
+                if conflicts {
+                    Err("pickup_body_hotkey_conflict".to_string())
+                } else {
+                    Ok(())
+                }
+            },
+            |_| {
+                persisted = true;
+                Ok(())
+            },
+        );
+
+        assert_eq!(result.unwrap_err(), "pickup_body_hotkey_conflict");
+        assert_eq!(current, previous);
+        assert!(!persisted);
     }
 
     #[test]

@@ -16,6 +16,8 @@ All other HTTPS links open in your default web browser outside the app.
 - **Off Outside Voice:** When Push to Talk is disarmed (Open Mic, muted, deafened, disconnected, or navigating away from `/voice`), its configured combo is not polled. The watcher sleeps when PTT, map zoom, and encounter shortcuts are all inactive.
 - **No Keylogging:** The app never records, stores, or transmits arbitrary keystrokes or key histories. It polls only configured PTT, map zoom, and encounter bindings while their feature is active.
 - **Encounter Shortcuts:** While The Isle is foreground, the watcher checks only the configured forensics and call-match bindings, even if the overlay is hidden. Each valid press emits one `{ kind: "forensics" | "callMatch" }` event to the companion window after confirming that the window is still on `https://fated.laserfate.com`. Bindings and the `auto` or `system` message-delivery preference are stored in local overlay preferences. The desktop app does not send keystrokes or key histories to a server.
+- **Opt-In Pickup-Body Shortcut:** `pickupBodyKey` defaults to `null` and is not polled until you configure it. While enabled, the watcher checks that primary key and its configured modifiers only while The Isle is foreground, even if the overlay is hidden. Exact modifier matching also checks the fixed Ctrl, Shift, Alt, and Windows-key state; it does not scan unrelated character keys. It emits one `pt-carry-intent` event per press with only a random request ID and capture timestamp. The event contains no key text, Steam ID, character identity, target, or action arguments. Foreground polling cannot distinguish a gameplay press from typing in The Isle chat, so choose a binding that will not be used there. The backend must resolve and validate your current character and target.
+- The pickup shortcut's configured combo and bounded per-run status counters are available to the official companion page through the existing origin-checked desktop preferences/status IPC. The native watcher does not upload key history or diagnostic counters as telemetry.
 
 ## 3. Game Focus Detection ("Only when The Isle is focused")
 
@@ -30,7 +32,7 @@ All other HTTPS links open in your default web browser outside the app.
 
 ## 5. Local Data Stored on Your PC
 
-`fated-desktop` itself creates no custom local database, key logs, or audio files. Standard WebView2 browser state for `https://fated.laserfate.com` (such as your `__Host-arc_session` cookie and site settings like theme, voice sliders, and PTT keybind in `localStorage`) is stored by Microsoft Edge WebView2 under your Windows user profile (`%LocalAppData%\com.laserfate.thefated`).
+`fated-desktop` itself creates no custom local database, key logs, or audio files. Standard WebView2 browser state for `https://fated.laserfate.com` (such as your `__Host-arc_session` cookie and site settings like theme, voice sliders, and PTT keybind in `localStorage`) is stored by Microsoft Edge WebView2 under your Windows user profile (`%LocalAppData%\com.laserfate.thefated`). Overlay preferences, including an optional pickup-body combo, are stored locally by the desktop app in `overlay-prefs.json`; the combo defaults to off.
 
 ## 6. Uninstalling & Removing Local Data
 

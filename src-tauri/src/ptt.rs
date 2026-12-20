@@ -1,5 +1,5 @@
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
@@ -109,6 +109,39 @@ pub enum EncounterHotkeyKind {
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 pub struct EncounterHotkeyPayload {
     pub kind: EncounterHotkeyKind,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PtCarryIntentPayload {
+    pub request_id: String,
+    pub captured_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PickupBodyHotkeyStatus {
+    pub enabled: bool,
+    pub configured: bool,
+    pub game_focused: bool,
+    pub armed: bool,
+    pub captured_count: u64,
+    pub emitted_count: u64,
+    pub last_error: &'static str,
+}
+
+impl Default for PickupBodyHotkeyStatus {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            configured: false,
+            game_focused: false,
+            armed: false,
+            captured_count: 0,
+            emitted_count: 0,
+            last_error: "none",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -403,6 +436,63 @@ pub struct EncounterHotkeyState {
     awaiting_release: bool,
 }
 
+#[derive(Debug, Default)]
+pub struct PickupBodyHotkeyState {
+    combo: Option<PttCombo>,
+    primary_down: bool,
+    awaiting_release: bool,
+}
+
+impl PickupBodyHotkeyState {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn configure(&mut self, key: Option<&str>) {
+        let next = key.and_then(parse_ptt_combo);
+        if self.combo != next {
+            self.combo = next;
+            self.primary_down = false;
+            self.awaiting_release = self.combo.is_some();
+        }
+    }
+
+    pub fn current_combo(&self) -> Option<PttCombo> {
+        self.combo.clone()
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.combo.is_some()
+    }
+
+    pub fn is_armed(&self) -> bool {
+        self.combo.is_some() && !self.awaiting_release
+    }
+
+    pub fn poll(&mut self, primary_down: bool, combo_down: bool, game_focused: bool) -> bool {
+        if self.combo.is_none() {
+            self.primary_down = false;
+            self.awaiting_release = false;
+            return false;
+        }
+        if !game_focused {
+            self.primary_down = false;
+            self.awaiting_release = true;
+            return false;
+        }
+        if self.awaiting_release {
+            if !primary_down {
+                self.awaiting_release = false;
+                self.primary_down = false;
+            }
+            return false;
+        }
+        let triggered = combo_down && primary_down && !self.primary_down;
+        self.primary_down = primary_down;
+        triggered
+    }
+}
+
 impl EncounterHotkeyState {
     pub fn new() -> Self {
         Self::default()
@@ -495,6 +585,11 @@ struct PttShared {
     state: PttState,
     zoom: MapZoomState,
     encounter: EncounterHotkeyState,
+    pickup_body: PickupBodyHotkeyState,
+    pickup_body_game_focused: bool,
+    pickup_body_captured_count: u64,
+    pickup_body_emitted_count: u64,
+    pickup_body_last_error: &'static str,
     stopped: bool,
 }
 
@@ -505,6 +600,11 @@ impl PttController {
                 state: PttState::new(),
                 zoom: MapZoomState::new(),
                 encounter: EncounterHotkeyState::new(),
+                pickup_body: PickupBodyHotkeyState::new(),
+                pickup_body_game_focused: false,
+                pickup_body_captured_count: 0,
+                pickup_body_emitted_count: 0,
+                pickup_body_last_error: "none",
                 stopped: false,
             }),
             Condvar::new(),
@@ -517,23 +617,24 @@ impl PttController {
         Self { inner }
     }
 
-    pub fn configure(&self, app: &AppHandle, config: PttConfig) {
+    pub fn configure(&self, app: &AppHandle, config: PttConfig) -> Result<(), &'static str> {
         let transition = {
             let (lock, cvar) = &*self.inner;
             let mut shared = lock.lock().expect("PTT state mutex poisoned");
-            let transition = shared
-                .state
-                .configure(config.armed, &config.key, config.game_only);
+            let pickup_combo = shared.pickup_body.current_combo();
+            let transition =
+                configure_ptt_state(&mut shared.state, pickup_combo.as_ref(), &config)?;
             cvar.notify_all();
             transition
         };
         if let Some(t) = transition {
             emit_transition(app, t);
         }
+        Ok(())
     }
 
     pub fn disarm(&self, app: &AppHandle) {
-        self.configure(
+        let _ = self.configure(
             app,
             PttConfig {
                 armed: false,
@@ -546,7 +647,9 @@ impl PttController {
     pub fn configure_zoom(&self, active: bool, zoom_in_key: &str, zoom_out_key: &str) {
         let (lock, cvar) = &*self.inner;
         if let Ok(mut shared) = lock.lock() {
-            shared.zoom.configure_zoom(active, zoom_in_key, zoom_out_key);
+            shared
+                .zoom
+                .configure_zoom(active, zoom_in_key, zoom_out_key);
             cvar.notify_all();
         }
     }
@@ -567,6 +670,60 @@ impl PttController {
                 call_match_key,
             );
             cvar.notify_all();
+        }
+    }
+
+    pub fn configure_pickup_body_hotkey(&self, key: Option<&str>) -> Result<(), &'static str> {
+        let (lock, cvar) = &*self.inner;
+        let mut shared = lock.lock().map_err(|_| "ptt_state_unavailable")?;
+        let effective_key = effective_pickup_body_key(key, cfg!(windows));
+        let ptt_combo = shared.state.current_combo();
+        configure_pickup_body_state(&mut shared.pickup_body, ptt_combo.as_ref(), effective_key)?;
+        if !shared.pickup_body.is_active() {
+            shared.pickup_body_game_focused = false;
+        }
+        cvar.notify_all();
+        Ok(())
+    }
+
+    pub fn validate_pickup_body_hotkey(&self, key: Option<&str>) -> Result<(), &'static str> {
+        if !cfg!(windows) {
+            return Ok(());
+        }
+        let Some(pickup_combo) = key.and_then(parse_ptt_combo) else {
+            return Ok(());
+        };
+        let (lock, _) = &*self.inner;
+        let shared = lock.lock().map_err(|_| "ptt_state_unavailable")?;
+        if shared
+            .state
+            .current_combo()
+            .as_ref()
+            .is_some_and(|ptt_combo| pickup_combo_overlaps_ptt(&pickup_combo, ptt_combo))
+        {
+            return Err("pickup_body_hotkey_conflict");
+        }
+        Ok(())
+    }
+
+    pub fn pickup_body_status(&self) -> PickupBodyHotkeyStatus {
+        let (lock, _) = &*self.inner;
+        let Ok(shared) = lock.lock() else {
+            return PickupBodyHotkeyStatus {
+                enabled: cfg!(windows),
+                last_error: "status_unavailable",
+                ..PickupBodyHotkeyStatus::default()
+            };
+        };
+        let configured = shared.pickup_body.is_active();
+        PickupBodyHotkeyStatus {
+            enabled: cfg!(windows) && configured,
+            configured,
+            game_focused: shared.pickup_body_game_focused,
+            armed: shared.pickup_body.is_armed(),
+            captured_count: shared.pickup_body_captured_count,
+            emitted_count: shared.pickup_body_emitted_count,
+            last_error: shared.pickup_body_last_error,
         }
     }
 
@@ -601,6 +758,33 @@ fn emit_encounter_hotkey(app: &AppHandle, kind: EncounterHotkeyKind) {
         return;
     }
     let _ = app.emit_to("main", "encounter-hotkey", EncounterHotkeyPayload { kind });
+}
+
+fn emit_pt_carry_intent(app: &AppHandle) -> Result<(), &'static str> {
+    let Some(main) = app.get_webview_window("main") else {
+        return Err("main_window_unavailable");
+    };
+    let Ok(url) = main.url() else {
+        return Err("main_url_unavailable");
+    };
+    if !is_companion_origin(&url) {
+        return Err("origin_blocked");
+    }
+    let payload = new_pt_carry_intent_payload();
+    app.emit_to("main", "pt-carry-intent", payload)
+        .map_err(|_| "dispatch_failed")
+}
+
+fn new_pt_carry_intent_payload() -> PtCarryIntentPayload {
+    let captured_at_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+        .min(u64::MAX as u128) as u64;
+    PtCarryIntentPayload {
+        request_id: uuid::Uuid::new_v4().to_string(),
+        captured_at_ms,
+    }
 }
 
 fn is_combo_down(combo: &PttCombo, allow_numpad_alias: bool) -> bool {
@@ -702,6 +886,54 @@ pub(crate) fn exact_combo_overlaps_zoom(
         })
 }
 
+pub(crate) fn pickup_combo_overlaps_ptt(pickup: &PttCombo, ptt: &PttCombo) -> bool {
+    pickup.key_vk == ptt.key_vk
+        && (0..64).any(|state| {
+            encounter_modifiers_match_exactly_with(pickup, |vk| modifier_state_is_down(vk, state))
+                && ptt
+                    .modifiers
+                    .iter()
+                    .all(|&modifier| modifier_state_is_down(modifier, state))
+        })
+}
+
+fn configure_ptt_state(
+    state: &mut PttState,
+    pickup_combo: Option<&PttCombo>,
+    config: &PttConfig,
+) -> Result<Option<PttTransition>, &'static str> {
+    let next_combo = config.armed.then(|| parse_ptt_combo(&config.key)).flatten();
+    if next_combo.as_ref().is_some_and(|ptt_combo| {
+        pickup_combo.is_some_and(|pickup| pickup_combo_overlaps_ptt(pickup, ptt_combo))
+    }) {
+        return Err("pickup_body_hotkey_conflict");
+    }
+    Ok(state.configure(config.armed, &config.key, config.game_only))
+}
+
+fn configure_pickup_body_state(
+    state: &mut PickupBodyHotkeyState,
+    ptt_combo: Option<&PttCombo>,
+    key: Option<&str>,
+) -> Result<(), &'static str> {
+    let next_combo = key.and_then(parse_ptt_combo);
+    if key.is_some() && next_combo.is_none() {
+        return Err("invalid_pickupBodyKey");
+    }
+    if next_combo
+        .as_ref()
+        .is_some_and(|pickup| ptt_combo.is_some_and(|ptt| pickup_combo_overlaps_ptt(pickup, ptt)))
+    {
+        return Err("pickup_body_hotkey_conflict");
+    }
+    state.configure(key);
+    Ok(())
+}
+
+fn effective_pickup_body_key(key: Option<&str>, windows_supported: bool) -> Option<&str> {
+    windows_supported.then_some(key).flatten()
+}
+
 fn modifier_state_is_down(vk: u16, state: u32) -> bool {
     match vk {
         0xA2 => state & (1 << 0) != 0,
@@ -726,20 +958,20 @@ fn watcher_loop(app: AppHandle, inner: Arc<(Mutex<PttShared>, Condvar)>) {
         let game_only = guard.state.game_only();
         let (zoom_in, zoom_out) = guard.zoom.current_combos();
         let (forensics, call_match) = guard.encounter.current_combos();
+        let pickup_body = guard.pickup_body.current_combo();
         if ptt_combo.is_none()
             && zoom_in.is_none()
             && zoom_out.is_none()
             && forensics.is_none()
             && call_match.is_none()
+            && pickup_body.is_none()
         {
             guard = cvar.wait(guard).expect("PTT state mutex poisoned");
             continue;
         }
         drop(guard);
 
-        let key_down = ptt_combo
-            .as_ref()
-            .is_some_and(|c| is_combo_down(c, false));
+        let key_down = ptt_combo.as_ref().is_some_and(|c| is_combo_down(c, false));
         let in_down = zoom_in.as_ref().is_some_and(|c| {
             let alias = zoom_out.as_ref().is_none_or(|o| o.key_vk != 0x6B);
             is_combo_down(c, alias)
@@ -757,12 +989,17 @@ fn watcher_loop(app: AppHandle, inner: Arc<(Mutex<PttShared>, Condvar)>) {
             || in_down
             || out_down
             || forensics.is_some()
-            || call_match.is_some();
+            || call_match.is_some()
+            || pickup_body.is_some();
         let game_focused = if need_focus {
             is_the_isle_foreground()
         } else {
             false
         };
+        let pickup_body_primary_down =
+            game_focused && pickup_body.as_ref().is_some_and(is_primary_key_down);
+        let pickup_body_down =
+            game_focused && pickup_body.as_ref().is_some_and(is_combo_down_exact);
         let ptt_game_ok = if game_only { game_focused } else { true };
 
         guard = lock.lock().expect("PTT state mutex poisoned");
@@ -790,6 +1027,19 @@ fn watcher_loop(app: AppHandle, inner: Arc<(Mutex<PttShared>, Condvar)>) {
         } else {
             Vec::new()
         };
+        let pickup_body_triggered =
+            if pickup_body.is_some() && guard.pickup_body.current_combo() == pickup_body {
+                guard.pickup_body_game_focused = game_focused;
+                guard
+                    .pickup_body
+                    .poll(pickup_body_primary_down, pickup_body_down, game_focused)
+            } else {
+                guard.pickup_body_game_focused = false;
+                false
+            };
+        if pickup_body_triggered {
+            guard.pickup_body_captured_count = guard.pickup_body_captured_count.saturating_add(1);
+        }
         drop(guard);
 
         if let Some(t) = transition {
@@ -803,6 +1053,19 @@ fn watcher_loop(app: AppHandle, inner: Arc<(Mutex<PttShared>, Condvar)>) {
         for kind in encounter_events {
             emit_encounter_hotkey(&app, kind);
         }
+        if pickup_body_triggered {
+            let emit_result = emit_pt_carry_intent(&app);
+            if let Ok(mut shared) = lock.lock() {
+                match emit_result {
+                    Ok(()) => {
+                        shared.pickup_body_emitted_count =
+                            shared.pickup_body_emitted_count.saturating_add(1);
+                        shared.pickup_body_last_error = "none";
+                    }
+                    Err(error) => shared.pickup_body_last_error = error,
+                }
+            }
+        }
 
         guard = lock.lock().expect("PTT state mutex poisoned");
         if guard.stopped {
@@ -811,8 +1074,9 @@ fn watcher_loop(app: AppHandle, inner: Arc<(Mutex<PttShared>, Condvar)>) {
         let ptt_armed = guard.state.is_armed();
         let zoom_active = guard.zoom.is_active();
         let encounter_active = guard.encounter.is_active();
-        if ptt_armed || zoom_active || encounter_active {
-            let interval = if ptt_armed || encounter_active {
+        let pickup_body_active = guard.pickup_body.is_active();
+        if ptt_armed || zoom_active || encounter_active || pickup_body_active {
+            let interval = if ptt_armed || encounter_active || pickup_body_active {
                 POLL_INTERVAL
             } else {
                 Duration::from_millis(25)
@@ -844,7 +1108,9 @@ pub(crate) fn is_the_isle_foreground() -> bool {
     use windows_sys::Win32::System::Threading::{
         OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
     };
-    use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetForegroundWindow, GetWindowThreadProcessId,
+    };
 
     struct HandleGuard(HANDLE);
     impl Drop for HandleGuard {
@@ -929,7 +1195,11 @@ mod tests {
         assert_eq!(parse_ptt_combo("Shift+Shift+V"), None);
 
         for unsupported in ["", "a", "F0", "F13", "Enter", "Mouse1", "Shift"] {
-            assert_eq!(key_to_vk(unsupported), None, "unexpected VK for {unsupported}");
+            assert_eq!(
+                key_to_vk(unsupported),
+                None,
+                "unexpected VK for {unsupported}"
+            );
         }
         for key in SUPPORTED_PTT_KEYS {
             assert!(key_to_vk(key).is_some(), "missing VK for {key}");
@@ -1195,5 +1465,139 @@ mod tests {
         // Releasing and pressing a modifier while I stays down must not repeat.
         assert!(hotkeys.poll(true, false, false, false, true).is_empty());
         assert!(hotkeys.poll(true, false, true, false, true).is_empty());
+    }
+
+    #[test]
+    fn pickup_body_hotkey_requires_release_after_arm_and_fires_once_per_press() {
+        let mut pickup = PickupBodyHotkeyState::new();
+        pickup.configure(Some("Ctrl+G"));
+
+        assert!(!pickup.poll(false, false, true));
+        assert!(pickup.poll(true, true, true));
+        assert!(!pickup.poll(true, true, true));
+        assert!(!pickup.poll(false, false, true));
+        assert!(pickup.poll(true, true, true));
+    }
+
+    #[test]
+    fn pickup_body_hotkey_ignores_modifier_churn_until_primary_release() {
+        let mut pickup = PickupBodyHotkeyState::new();
+        pickup.configure(Some("Ctrl+G"));
+
+        assert!(!pickup.poll(false, false, true));
+        assert!(!pickup.poll(true, false, true));
+        assert!(!pickup.poll(true, true, true));
+        assert!(!pickup.poll(true, false, true));
+        assert!(!pickup.poll(false, false, true));
+        assert!(pickup.poll(true, true, true));
+    }
+
+    #[test]
+    fn pickup_body_hotkey_requires_exact_configured_modifiers() {
+        let combo = parse_ptt_combo("Ctrl+G").expect("pickup binding should parse");
+        assert!(encounter_modifiers_match_exactly_with(&combo, |vk| vk == 0xA2));
+        assert!(!encounter_modifiers_match_exactly_with(&combo, |vk| vk
+            == 0xA2
+            || vk == 0xA1));
+    }
+
+    #[test]
+    fn pickup_body_binding_is_off_when_platform_support_is_unavailable() {
+        assert_eq!(effective_pickup_body_key(Some("G"), false), None);
+        assert_eq!(effective_pickup_body_key(Some("G"), true), Some("G"));
+    }
+
+    #[test]
+    fn pickup_body_hotkey_conflicts_with_permissive_ptt_modifier_supersets() {
+        let pickup = parse_ptt_combo("Ctrl+Shift+G").expect("pickup binding should parse");
+        let ptt = parse_ptt_combo("Ctrl+G").expect("PTT binding should parse");
+        assert!(pickup_combo_overlaps_ptt(&pickup, &ptt));
+
+        let pickup = parse_ptt_combo("Ctrl+G").expect("pickup binding should parse");
+        let ptt = parse_ptt_combo("Shift+G").expect("PTT binding should parse");
+        assert!(!pickup_combo_overlaps_ptt(&pickup, &ptt));
+    }
+
+    #[test]
+    fn rejecting_ptt_and_pickup_conflicts_preserves_both_previous_bindings() {
+        let mut ptt_state = PttState::new();
+        ptt_state.configure(true, "V", false);
+        let pickup_state = {
+            let mut pickup = PickupBodyHotkeyState::new();
+            pickup.configure(Some("Ctrl+G"));
+            pickup
+        };
+        let before_ptt = ptt_state.current_combo();
+        let ptt_config = PttConfig {
+            armed: true,
+            key: "G".into(),
+            game_only: false,
+        };
+        assert_eq!(
+            configure_ptt_state(
+                &mut ptt_state,
+                pickup_state.current_combo().as_ref(),
+                &ptt_config,
+            ),
+            Err("pickup_body_hotkey_conflict")
+        );
+        assert_eq!(ptt_state.current_combo(), before_ptt);
+
+        let ptt_combo = parse_ptt_combo("G").expect("PTT binding should parse");
+        let mut pickup_state = PickupBodyHotkeyState::new();
+        pickup_state.configure(Some("B"));
+        let before_pickup = pickup_state.current_combo();
+        assert_eq!(
+            configure_pickup_body_state(&mut pickup_state, Some(&ptt_combo), Some("Ctrl+G")),
+            Err("pickup_body_hotkey_conflict")
+        );
+        assert_eq!(pickup_state.current_combo(), before_pickup);
+    }
+
+    #[test]
+    fn pickup_body_hotkey_requires_release_after_focus_loss_and_rebind() {
+        let mut pickup = PickupBodyHotkeyState::new();
+        pickup.configure(Some("G"));
+        assert!(!pickup.poll(false, false, true));
+        assert!(pickup.poll(true, true, true));
+
+        assert!(!pickup.poll(true, true, false));
+        assert!(!pickup.poll(true, true, true));
+        assert!(!pickup.poll(false, false, true));
+        assert!(pickup.poll(true, true, true));
+
+        pickup.configure(Some("B"));
+        assert!(!pickup.poll(true, true, true));
+        assert!(!pickup.poll(false, false, true));
+        assert!(pickup.poll(true, true, true));
+        pickup.configure(None);
+        assert!(!pickup.is_active());
+        assert!(!pickup.poll(true, true, true));
+    }
+
+    #[test]
+    fn pickup_intent_payload_has_only_private_safe_shape_and_unique_request_ids() {
+        let first = new_pt_carry_intent_payload();
+        let second = new_pt_carry_intent_payload();
+        let value = serde_json::to_value(&first).expect("intent should serialize");
+        assert_ne!(first.request_id, second.request_id);
+        assert!(uuid::Uuid::parse_str(&first.request_id).is_ok());
+        assert!(value["capturedAtMs"].as_u64().is_some());
+        assert_eq!(value.as_object().map(|fields| fields.len()), Some(2));
+        assert!(value.get("request_id").is_none());
+        assert!(value.get("key").is_none());
+        assert!(value.get("steamId").is_none());
+    }
+
+    #[test]
+    fn pickup_intent_origin_check_rejects_untrusted_webviews() {
+        let trusted = "https://fated.laserfate.com/voice"
+            .parse()
+            .expect("trusted URL should parse");
+        let untrusted = "https://example.com/voice"
+            .parse()
+            .expect("untrusted URL should parse");
+        assert!(is_companion_origin(&trusted));
+        assert!(!is_companion_origin(&untrusted));
     }
 }

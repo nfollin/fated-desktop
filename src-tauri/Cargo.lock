@@ -3463,6 +3463,7 @@ dependencies = [
  "tauri-plugin-single-instance",
  "tokio",
  "url",
+ "uuid",
  "windows-sys 0.101.0",
 ]
 
