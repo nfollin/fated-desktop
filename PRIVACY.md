@@ -12,7 +12,7 @@ All other HTTPS links open in your default web browser outside the app.
 
 ## 2. Keyboard & Mouse Input (Push to Talk and Encounter Shortcuts)
 
-- **Only One Key/Combo, Only While Armed:** When you enable Push to Talk on `/voice`, `fated-desktop` uses Windows `GetAsyncKeyState` to check **only** the single key or modifier combination you configured (for example, `V`, `Mouse4`, or `Ctrl+Shift+V`).
+- **Configured Keys Only:** When you enable Push to Talk on `/voice`, `fated-desktop` uses Windows `GetAsyncKeyState` to check only the PTT key or modifier combination you configured (for example, `V`, `Mouse4`, or `Ctrl+Shift+V`). The same loop checks configured map zoom and encounter bindings only while those features are active.
 - **Off Outside Voice:** When Push to Talk is disarmed (Open Mic, muted, deafened, disconnected, or navigating away from `/voice`), its configured combo is not polled. The watcher sleeps when PTT, map zoom, and encounter shortcuts are all inactive.
 - **No Keylogging:** The app never records, stores, or transmits arbitrary keystrokes or key histories. It polls only configured PTT, map zoom, and encounter bindings while their feature is active.
 - **Encounter Shortcuts:** While The Isle is foreground, the watcher checks only the configured forensics and call-match bindings, even if the overlay is hidden. Each valid press emits one `{ kind: "forensics" | "callMatch" }` event to the companion window after confirming that the window is still on `https://fated.laserfate.com`. Bindings and the `auto` or `system` message-delivery preference are stored in local overlay preferences. The desktop app does not send keystrokes or key histories to a server.

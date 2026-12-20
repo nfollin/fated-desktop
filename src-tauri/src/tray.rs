@@ -1,12 +1,15 @@
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition};
+
+use crate::ptt::{exact_combo_overlaps_zoom, exact_combos_overlap, key_to_vk, parse_ptt_combo};
 
 pub const TRAY_ID: &str = "the-fated-tray";
 pub const MAP_ZOOM_STEPS: &[f64] = &[1.5, 2.25, 3.5, 5.0, 7.5, 11.0];
@@ -160,6 +163,83 @@ impl OverlayPrefs {
         }
         self
     }
+
+    fn validated_for_save(mut self) -> Result<Self, String> {
+        self.zoom_in_key = canonicalize_binding(&self.zoom_in_key, "zoomInKey")?;
+        self.zoom_out_key = canonicalize_binding(&self.zoom_out_key, "zoomOutKey")?;
+        self.forensics_key = canonicalize_binding(&self.forensics_key, "forensicsKey")?;
+        self.call_match_key = canonicalize_binding(&self.call_match_key, "callMatchKey")?;
+
+        let zoom_in = parse_ptt_combo(&self.zoom_in_key).expect("validated zoom-in binding");
+        let zoom_out = parse_ptt_combo(&self.zoom_out_key).expect("validated zoom-out binding");
+        let forensics = parse_ptt_combo(&self.forensics_key).expect("validated forensics binding");
+        let call_match =
+            parse_ptt_combo(&self.call_match_key).expect("validated call-match binding");
+
+        if exact_combos_overlap(&forensics, &call_match) {
+            return Err("encounter_hotkeys_conflict".into());
+        }
+        if exact_combo_overlaps_zoom(&forensics, &zoom_in, zoom_out.key_vk != 0x6B)
+            || exact_combo_overlaps_zoom(&forensics, &zoom_out, zoom_in.key_vk != 0x6D)
+            || exact_combo_overlaps_zoom(&call_match, &zoom_in, zoom_out.key_vk != 0x6B)
+            || exact_combo_overlaps_zoom(&call_match, &zoom_out, zoom_in.key_vk != 0x6D)
+        {
+            return Err("encounter_zoom_hotkeys_conflict".into());
+        }
+        if zoom_in.key_vk == zoom_out.key_vk {
+            return Err("map_zoom_hotkeys_conflict".into());
+        }
+
+        Ok(self.sanitized())
+    }
+}
+
+fn canonicalize_binding(raw: &str, field: &str) -> Result<String, String> {
+    let parts: Vec<&str> = raw.split('+').collect();
+    let (&key, modifiers) = parts
+        .split_last()
+        .ok_or_else(|| format!("invalid_{field}"))?;
+    if key_to_vk(key).is_none() {
+        return Err(format!("unsupported_{field}"));
+    }
+    let _combo = parse_ptt_combo(raw).ok_or_else(|| format!("invalid_{field}"))?;
+
+    let has_generic = |token: &str| modifiers.contains(&token);
+    for (generic, left, right) in [
+        ("Ctrl", "LeftCtrl", "RightCtrl"),
+        ("Shift", "LeftShift", "RightShift"),
+        ("Alt", "LeftAlt", "RightAlt"),
+    ] {
+        if has_generic(generic) && (has_generic(left) || has_generic(right)) {
+            return Err(format!("repeated_modifier_{field}"));
+        }
+    }
+
+    const MODIFIER_ORDER: &[&str] = &[
+        "Ctrl",
+        "LeftCtrl",
+        "RightCtrl",
+        "Shift",
+        "LeftShift",
+        "RightShift",
+        "Alt",
+        "LeftAlt",
+        "RightAlt",
+    ];
+    let mut canonical_modifiers = modifiers.to_vec();
+    canonical_modifiers.sort_by_key(|modifier| {
+        MODIFIER_ORDER
+            .iter()
+            .position(|known| known == modifier)
+            .expect("the binding parser only accepts known modifiers")
+    });
+    let mut canonical = canonical_modifiers.join("+");
+    if !canonical.is_empty() {
+        canonical.push('+');
+    }
+    canonical.push_str(key);
+    debug_assert!(parse_ptt_combo(&canonical).is_some());
+    Ok(canonical)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -205,6 +285,8 @@ fn prefs_path(app: &AppHandle) -> Option<PathBuf> {
         .map(|dir| dir.join("overlay-prefs.json"))
 }
 
+static PREFS_TEMP_ID: AtomicU64 = AtomicU64::new(0);
+
 pub fn load_overlay_prefs(app: &AppHandle) -> OverlayPrefs {
     let Some(path) = prefs_path(app) else {
         return OverlayPrefs::default();
@@ -212,19 +294,72 @@ pub fn load_overlay_prefs(app: &AppHandle) -> OverlayPrefs {
     fs::read_to_string(path)
         .ok()
         .and_then(|s| serde_json::from_str::<OverlayPrefs>(&s).ok())
-        .map(OverlayPrefs::sanitized)
+        .map(sanitize_loaded_preferences)
         .unwrap_or_default()
 }
 
-fn save_overlay_prefs(app: &AppHandle, prefs: &OverlayPrefs) {
-    if let Some(path) = prefs_path(app) {
-        if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        if let Ok(json) = serde_json::to_string(prefs) {
-            let _ = fs::write(path, json);
-        }
+fn sanitize_loaded_preferences(prefs: OverlayPrefs) -> OverlayPrefs {
+    let prefs = prefs.sanitized();
+    if let Ok(validated) = prefs.clone().validated_for_save() {
+        return validated;
     }
+
+    let defaults = OverlayPrefs::default();
+    OverlayPrefs {
+        zoom_in_key: defaults.zoom_in_key,
+        zoom_out_key: defaults.zoom_out_key,
+        forensics_key: defaults.forensics_key,
+        call_match_key: defaults.call_match_key,
+        ..prefs
+    }
+}
+
+fn save_overlay_prefs(app: &AppHandle, prefs: &OverlayPrefs) -> Result<(), String> {
+    let path = prefs_path(app).ok_or_else(|| "overlay_prefs_path_unavailable".to_string())?;
+    save_overlay_prefs_at_path(&path, prefs)
+}
+
+fn save_overlay_prefs_at_path(path: &std::path::Path, prefs: &OverlayPrefs) -> Result<(), String> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| "overlay_prefs_path_unavailable".to_string())?;
+    fs::create_dir_all(parent).map_err(|err| format!("overlay_prefs_directory_failed: {err}"))?;
+    let json = serde_json::to_vec(prefs)
+        .map_err(|err| format!("overlay_prefs_serialize_failed: {err}"))?;
+    let file_name = path
+        .file_name()
+        .ok_or_else(|| "overlay_prefs_path_unavailable".to_string())?
+        .to_string_lossy();
+
+    for _ in 0..8 {
+        let nonce = PREFS_TEMP_ID.fetch_add(1, Ordering::Relaxed);
+        let temporary =
+            path.with_file_name(format!(".{file_name}.tmp-{}-{nonce}", std::process::id()));
+        let mut file = match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)
+        {
+            Ok(file) => file,
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(format!("overlay_prefs_temp_create_failed: {err}")),
+        };
+
+        let write_result = file
+            .write_all(&json)
+            .and_then(|()| file.sync_all())
+            .map_err(|err| format!("overlay_prefs_write_failed: {err}"))
+            .and_then(|()| {
+                fs::rename(&temporary, path)
+                    .map_err(|err| format!("overlay_prefs_replace_failed: {err}"))
+            });
+        if write_result.is_err() {
+            let _ = fs::remove_file(&temporary);
+        }
+        return write_result;
+    }
+
+    Err("overlay_prefs_temp_name_exhausted".into())
 }
 
 pub fn effective_overlay_visibility(prefs: &OverlayPrefs, game_open: bool) -> (bool, bool) {
@@ -247,6 +382,14 @@ pub fn overlay_available(
 }
 
 pub fn apply_overlay_prefs(app: &AppHandle, prefs: &OverlayPrefs) {
+    let _ = try_apply_overlay_prefs(app, prefs);
+}
+
+fn native_result<T>(result: Result<T, impl std::fmt::Display>, context: &str) -> Result<T, String> {
+    result.map_err(|err| format!("{context}: {err}"))
+}
+
+fn try_apply_overlay_prefs(app: &AppHandle, prefs: &OverlayPrefs) -> Result<(), String> {
     let game_open = app
         .try_state::<TrayState>()
         .map(|t| t.is_game_foreground())
@@ -258,86 +401,6 @@ pub fn apply_overlay_prefs(app: &AppHandle, prefs: &OverlayPrefs) {
         "left"
     };
 
-    let mut voice_height_px = 0i32;
-    if let Some(overlay) = app.get_webview_window("overlay") {
-        if voice_visible {
-            let _ = overlay.show();
-        } else {
-            let _ = overlay.hide();
-        }
-        let scale = overlay.scale_factor().unwrap_or(1.0);
-        let margin = (16.0 * scale).round() as i32;
-        let top_margin = (38.0 * scale).round() as i32;
-        let size = overlay.outer_size().unwrap_or(tauri::PhysicalSize::new(
-            (360.0 * scale) as u32,
-            (156.0 * scale) as u32,
-        ));
-        voice_height_px = size.height as i32;
-        if let Ok(Some(monitor)) = overlay.current_monitor().or_else(|_| overlay.primary_monitor()) {
-            let area = monitor.work_area();
-            let right_x = area.position.x + area.size.width as i32 - size.width as i32 - margin;
-            let left_x = area.position.x + margin;
-            let top_y = area.position.y + top_margin;
-            let bottom_y = area.position.y + area.size.height as i32 - size.height as i32 - margin;
-            let (x, y) = match prefs.corner.as_str() {
-                "top-right" => (right_x, top_y),
-                "bottom-left" => (left_x, bottom_y),
-                "bottom-right" => (right_x, bottom_y),
-                _ => (left_x, top_y),
-            };
-            let _ = overlay.set_position(PhysicalPosition::new(x, y));
-        }
-        let _ = app.emit_to("overlay", "voice-overlay-align", align);
-        let _ = app.emit_to(
-            "overlay",
-            "voice-overlay-config",
-            VoiceOverlayConfigPayload {
-                voice_status: prefs.voice_status,
-                notices: prefs.notices,
-                align,
-            },
-        );
-    }
-
-    if let Some(map_overlay) = app.get_webview_window("map-overlay") {
-        if map_visible {
-            let _ = map_overlay.show();
-        } else {
-            let _ = map_overlay.hide();
-        }
-        let scale = map_overlay.scale_factor().unwrap_or(1.0);
-        let margin = (16.0 * scale).round() as i32;
-        let top_margin = (38.0 * scale).round() as i32;
-        let gap = (8.0 * scale).round() as i32;
-        let map_size = map_overlay
-            .outer_size()
-            .unwrap_or(tauri::PhysicalSize::new((248.0 * scale) as u32, (276.0 * scale) as u32));
-        if let Ok(Some(monitor)) = map_overlay
-            .current_monitor()
-            .or_else(|_| map_overlay.primary_monitor())
-        {
-            let area = monitor.work_area();
-            let right_x = area.position.x + area.size.width as i32 - map_size.width as i32 - margin;
-            let extra_top = if voice_visible && prefs.corner == "top-right" {
-                voice_height_px + gap
-            } else {
-                0
-            };
-            let top_y = area.position.y + top_margin + extra_top;
-            let _ = map_overlay.set_position(PhysicalPosition::new(right_x, top_y));
-        }
-        let _ = app.emit_to(
-            "map-overlay",
-            "map-overlay-config",
-            MapOverlayConfigPayload {
-                map_zoom: prefs.map_zoom,
-                zoom_in_key: prefs.zoom_in_key.clone(),
-                zoom_out_key: prefs.zoom_out_key.clone(),
-                map_trail: prefs.map_trail,
-            },
-        );
-    }
-
     if let Some(ptt) = app.try_state::<crate::ptt::PttController>() {
         ptt.configure_zoom(map_visible, &prefs.zoom_in_key, &prefs.zoom_out_key);
         ptt.configure_encounter_hotkeys(
@@ -347,6 +410,109 @@ pub fn apply_overlay_prefs(app: &AppHandle, prefs: &OverlayPrefs) {
             &prefs.call_match_key,
         );
     }
+
+    let overlay = app
+        .get_webview_window("overlay")
+        .ok_or_else(|| "overlay_window_unavailable".to_string())?;
+    native_result(
+        if voice_visible {
+            overlay.show()
+        } else {
+            overlay.hide()
+        },
+        "overlay_visibility_failed",
+    )?;
+    let scale = native_result(overlay.scale_factor(), "overlay_scale_failed")?;
+    let margin = (16.0 * scale).round() as i32;
+    let top_margin = (38.0 * scale).round() as i32;
+    let size = native_result(overlay.outer_size(), "overlay_size_failed")?;
+    let monitor = native_result(
+        overlay
+            .current_monitor()
+            .or_else(|_| overlay.primary_monitor()),
+        "overlay_monitor_failed",
+    )?
+    .ok_or_else(|| "overlay_monitor_unavailable".to_string())?;
+    let area = monitor.work_area();
+    let right_x = area.position.x + area.size.width as i32 - size.width as i32 - margin;
+    let left_x = area.position.x + margin;
+    let top_y = area.position.y + top_margin;
+    let bottom_y = area.position.y + area.size.height as i32 - size.height as i32 - margin;
+    let (x, y) = match prefs.corner.as_str() {
+        "top-right" => (right_x, top_y),
+        "bottom-left" => (left_x, bottom_y),
+        "bottom-right" => (right_x, bottom_y),
+        _ => (left_x, top_y),
+    };
+    native_result(
+        overlay.set_position(PhysicalPosition::new(x, y)),
+        "overlay_position_failed",
+    )?;
+    native_result(
+        app.emit_to("overlay", "voice-overlay-align", align),
+        "overlay_align_dispatch_failed",
+    )?;
+    native_result(
+        app.emit_to(
+            "overlay",
+            "voice-overlay-config",
+            VoiceOverlayConfigPayload {
+                voice_status: prefs.voice_status,
+                notices: prefs.notices,
+                align,
+            },
+        ),
+        "overlay_config_dispatch_failed",
+    )?;
+
+    let map_overlay = app
+        .get_webview_window("map-overlay")
+        .ok_or_else(|| "map_overlay_window_unavailable".to_string())?;
+    native_result(
+        if map_visible {
+            map_overlay.show()
+        } else {
+            map_overlay.hide()
+        },
+        "map_overlay_visibility_failed",
+    )?;
+    let scale = native_result(map_overlay.scale_factor(), "map_overlay_scale_failed")?;
+    let margin = (16.0 * scale).round() as i32;
+    let top_margin = (38.0 * scale).round() as i32;
+    let gap = (8.0 * scale).round() as i32;
+    let map_size = native_result(map_overlay.outer_size(), "map_overlay_size_failed")?;
+    let monitor = native_result(
+        map_overlay
+            .current_monitor()
+            .or_else(|_| map_overlay.primary_monitor()),
+        "map_overlay_monitor_failed",
+    )?
+    .ok_or_else(|| "map_overlay_monitor_unavailable".to_string())?;
+    let area = monitor.work_area();
+    let right_x = area.position.x + area.size.width as i32 - map_size.width as i32 - margin;
+    let extra_top = if voice_visible && prefs.corner == "top-right" {
+        size.height as i32 + gap
+    } else {
+        0
+    };
+    let top_y = area.position.y + top_margin + extra_top;
+    native_result(
+        map_overlay.set_position(PhysicalPosition::new(right_x, top_y)),
+        "map_overlay_position_failed",
+    )?;
+    native_result(
+        app.emit_to(
+            "map-overlay",
+            "map-overlay-config",
+            MapOverlayConfigPayload {
+                map_zoom: prefs.map_zoom,
+                zoom_in_key: prefs.zoom_in_key.clone(),
+                zoom_out_key: prefs.zoom_out_key.clone(),
+                map_trail: prefs.map_trail,
+            },
+        ),
+        "map_overlay_config_dispatch_failed",
+    )
 }
 
 pub struct TrayState {
@@ -354,6 +520,7 @@ pub struct TrayState {
     quitting: AtomicBool,
     game_foreground: AtomicBool,
     prefs: Mutex<OverlayPrefs>,
+    prefs_update: Mutex<()>,
     voice_state: Mutex<VoiceStatePayload>,
     map_state: Mutex<OverlayMapStatePayload>,
     update_info: Mutex<OverlayUpdatePayload>,
@@ -368,6 +535,36 @@ pub struct TrayState {
     close_behavior_items: [(&'static str, CheckMenuItem<tauri::Wry>); 2],
     update_item: MenuItem<tauri::Wry>,
     tray: TrayIcon<tauri::Wry>,
+}
+
+fn commit_overlay_prefs(
+    current: &mut OverlayPrefs,
+    next: OverlayPrefs,
+    mut apply: impl FnMut(&OverlayPrefs) -> Result<(), String>,
+    mut persist: impl FnMut(&OverlayPrefs) -> Result<(), String>,
+) -> Result<OverlayPrefs, String> {
+    let next = next.validated_for_save()?;
+    let previous = current.clone();
+
+    if let Err(error) = apply(&next) {
+        return match apply(&previous) {
+            Ok(()) => Err(error),
+            Err(restore_error) => Err(format!(
+                "{error}; previous settings restore failed: {restore_error}"
+            )),
+        };
+    }
+    if let Err(error) = persist(&next) {
+        return match apply(&previous) {
+            Ok(()) => Err(error),
+            Err(restore_error) => Err(format!(
+                "{error}; previous settings restore failed: {restore_error}"
+            )),
+        };
+    }
+
+    *current = next.clone();
+    Ok(next)
 }
 
 impl TrayState {
@@ -489,7 +686,12 @@ impl TrayState {
     pub fn set_game_foreground(&self, app: &AppHandle, foreground: bool) -> bool {
         let prev = self.game_foreground.swap(foreground, Ordering::Relaxed);
         if prev != foreground {
-            apply_overlay_prefs(app, &self.current_prefs());
+            let app_handle = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                if let Some(tray) = app_handle.try_state::<TrayState>() {
+                    apply_overlay_prefs(&app_handle, &tray.current_prefs());
+                }
+            });
             true
         } else {
             false
@@ -509,36 +711,50 @@ impl TrayState {
         }
     }
 
-    pub fn set_prefs(&self, app: &AppHandle, next: OverlayPrefs, emit_main: bool) -> OverlayPrefs {
-        let sanitized = next.sanitized();
-        {
-            let mut guard = self.prefs.lock().expect("prefs lock poisoned");
-            *guard = sanitized.clone();
-        }
-        self.sync_menu_checks(&sanitized);
-        save_overlay_prefs(app, &sanitized);
-        apply_overlay_prefs(app, &sanitized);
+    pub fn set_prefs(
+        &self,
+        app: &AppHandle,
+        next: OverlayPrefs,
+        emit_main: bool,
+    ) -> Result<OverlayPrefs, String> {
+        let _update = self
+            .prefs_update
+            .lock()
+            .expect("prefs update lock poisoned");
+        let mut current = self.current_prefs();
+        let saved = commit_overlay_prefs(
+            &mut current,
+            next,
+            |prefs| try_apply_overlay_prefs(app, prefs),
+            |prefs| save_overlay_prefs(app, prefs),
+        )?;
+        *self.prefs.lock().expect("prefs lock poisoned") = saved.clone();
+        self.sync_menu_checks(&saved);
         if emit_main {
-            let _ = app.emit_to("main", "overlay-prefs-changed", &sanitized);
+            let _ = app.emit_to("main", "overlay-prefs-changed", &saved);
         }
-        sanitized
+        Ok(saved)
     }
 
-    pub fn step_map_zoom(&self, app: &AppHandle, zoom_in: bool) -> OverlayPrefs {
-        let current = self.current_prefs();
-        let next_zoom = step_zoom_value(current.map_zoom, zoom_in);
-        if (next_zoom - current.map_zoom).abs() < 1e-6 {
-            return current;
-        }
-        let mut next = current;
-        next.map_zoom = next_zoom;
-        self.set_prefs(app, next, true)
+    pub fn step_map_zoom(&self, app: &AppHandle, zoom_in: bool) {
+        let app_handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if let Some(tray) = app_handle.try_state::<TrayState>() {
+                let current = tray.current_prefs();
+                let next_zoom = step_zoom_value(current.map_zoom, zoom_in);
+                if (next_zoom - current.map_zoom).abs() >= 1e-6 {
+                    let mut next = current;
+                    next.map_zoom = next_zoom;
+                    let _ = tray.set_prefs(&app_handle, next, true);
+                }
+            }
+        });
     }
 
     pub fn toggle_overlay(&self, app: &AppHandle) {
         let mut next = self.current_prefs();
         next.visible = !next.visible;
-        self.set_prefs(app, next, true);
+        let _ = self.set_prefs(app, next, true);
     }
 
     pub fn toggle_element(&self, app: &AppHandle, element: &str) {
@@ -549,19 +765,19 @@ impl TrayState {
             "map" => next.map = !next.map,
             _ => return,
         }
-        self.set_prefs(app, next, true);
+        let _ = self.set_prefs(app, next, true);
     }
 
     pub fn set_overlay_corner(&self, app: &AppHandle, corner: &str) {
         let mut next = self.current_prefs();
         next.corner = corner.to_string();
-        self.set_prefs(app, next, true);
+        let _ = self.set_prefs(app, next, true);
     }
 
     pub fn set_close_behavior(&self, app: &AppHandle, behavior: &str) {
         let mut next = self.current_prefs();
         next.close_behavior = behavior.to_string();
-        self.set_prefs(app, next, true);
+        let _ = self.set_prefs(app, next, true);
     }
 }
 
@@ -840,6 +1056,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayState> {
         quitting: AtomicBool::new(false),
         game_foreground: AtomicBool::new(crate::ptt::is_the_isle_foreground()),
         prefs: Mutex::new(initial_prefs),
+        prefs_update: Mutex::new(()),
         voice_state: Mutex::new(VoiceStatePayload::default()),
         map_state: Mutex::new(OverlayMapStatePayload::default()),
         update_info: Mutex::new(OverlayUpdatePayload::default()),
@@ -946,10 +1163,270 @@ mod tests {
             r#"{"forensicsKey":"I","callMatchKey":"Ctrl+Shift+F7","messageDelivery":"system"}"#,
         )
         .expect("valid encounter bindings should parse");
-        let custom = custom.sanitized();
+        let custom = custom
+            .validated_for_save()
+            .expect("valid custom bindings should be retained");
         assert_eq!(custom.forensics_key, "I");
         assert_eq!(custom.call_match_key, "Ctrl+Shift+F7");
         assert_eq!(custom.message_delivery, "system");
+    }
+
+    #[test]
+    fn legacy_conflicting_bindings_recover_to_defaults_without_losing_other_prefs() {
+        let loaded = sanitize_loaded_preferences(OverlayPrefs {
+            visible: false,
+            forensics_key: "Ctrl+I".into(),
+            call_match_key: "LeftCtrl+I".into(),
+            ..OverlayPrefs::default()
+        });
+        assert!(!loaded.visible);
+        assert_eq!(loaded.forensics_key, "F8");
+        assert_eq!(loaded.call_match_key, "F7");
+        assert_eq!(loaded.zoom_in_key, "Equal");
+        assert_eq!(loaded.zoom_out_key, "Minus");
+    }
+
+    #[test]
+    fn new_preferences_canonicalize_modifiers_and_allow_exact_distinct_chords() {
+        let prefs = OverlayPrefs {
+            forensics_key: "I".into(),
+            call_match_key: "Shift+Ctrl+I".into(),
+            ..OverlayPrefs::default()
+        }
+        .validated_for_save()
+        .expect("different exact modifier sets should coexist");
+        assert_eq!(prefs.forensics_key, "I");
+        assert_eq!(prefs.call_match_key, "Ctrl+Shift+I");
+
+        let prefs = OverlayPrefs {
+            zoom_in_key: "Equal".into(),
+            zoom_out_key: "NumpadAdd".into(),
+            ..OverlayPrefs::default()
+        }
+        .validated_for_save()
+        .expect("the numpad alias is disabled when its key is explicitly bound");
+        assert_eq!(prefs.zoom_in_key, "Equal");
+        assert_eq!(prefs.zoom_out_key, "NumpadAdd");
+    }
+
+    #[test]
+    fn new_preferences_reject_unsupported_repeated_and_conflicting_bindings() {
+        let repeated = OverlayPrefs {
+            forensics_key: "Ctrl+Ctrl+I".into(),
+            ..OverlayPrefs::default()
+        };
+        assert_eq!(
+            repeated.validated_for_save().unwrap_err(),
+            "invalid_forensicsKey"
+        );
+
+        let unsupported = OverlayPrefs {
+            forensics_key: "Enter".into(),
+            ..OverlayPrefs::default()
+        };
+        assert_eq!(
+            unsupported.validated_for_save().unwrap_err(),
+            "unsupported_forensicsKey"
+        );
+
+        let default_zoom_alias = OverlayPrefs {
+            forensics_key: "NumpadAdd".into(),
+            ..OverlayPrefs::default()
+        };
+        assert_eq!(
+            default_zoom_alias.validated_for_save().unwrap_err(),
+            "encounter_zoom_hotkeys_conflict"
+        );
+
+        let duplicate_encounter = OverlayPrefs {
+            forensics_key: "Ctrl+I".into(),
+            call_match_key: "LeftCtrl+I".into(),
+            ..OverlayPrefs::default()
+        };
+        assert_eq!(
+            duplicate_encounter.validated_for_save().unwrap_err(),
+            "encounter_hotkeys_conflict"
+        );
+
+        let encounter_over_zoom = OverlayPrefs {
+            zoom_in_key: "I".into(),
+            forensics_key: "Ctrl+I".into(),
+            ..OverlayPrefs::default()
+        };
+        assert_eq!(
+            encounter_over_zoom.validated_for_save().unwrap_err(),
+            "encounter_zoom_hotkeys_conflict"
+        );
+
+        let duplicate_zoom = OverlayPrefs {
+            zoom_in_key: "Ctrl+I".into(),
+            zoom_out_key: "I".into(),
+            ..OverlayPrefs::default()
+        };
+        assert_eq!(
+            duplicate_zoom.validated_for_save().unwrap_err(),
+            "map_zoom_hotkeys_conflict"
+        );
+    }
+
+    #[test]
+    fn parser_supported_bindings_are_accepted_after_zoom_keys_are_reassigned() {
+        let call_match_key = ["LeftCtrl", "Semicolon"].join("+");
+        let prefs = OverlayPrefs {
+            zoom_in_key: "Space".into(),
+            zoom_out_key: "Backslash".into(),
+            forensics_key: "NumpadAdd".into(),
+            call_match_key: call_match_key.clone(),
+            ..OverlayPrefs::default()
+        }
+        .validated_for_save()
+        .expect("parser-supported keys should remain available");
+        assert_eq!(prefs.zoom_in_key, "Space");
+        assert_eq!(prefs.zoom_out_key, "Backslash");
+        assert_eq!(prefs.forensics_key, "NumpadAdd");
+        assert_eq!(prefs.call_match_key, call_match_key);
+    }
+
+    #[test]
+    fn failed_prefs_persistence_keeps_previous_settings_and_restores_application() {
+        let mut current = OverlayPrefs::default();
+        let previous = current.clone();
+        let mut applied = Vec::new();
+        let next = OverlayPrefs {
+            forensics_key: "I".into(),
+            call_match_key: "Ctrl+I".into(),
+            ..previous.clone()
+        };
+
+        let result = commit_overlay_prefs(
+            &mut current,
+            next,
+            |prefs| {
+                applied.push(prefs.clone());
+                Ok(())
+            },
+            |_| Err("overlay_prefs_write_failed".to_string()),
+        );
+
+        assert_eq!(result.unwrap_err(), "overlay_prefs_write_failed");
+        assert_eq!(current, previous);
+        assert_eq!(applied.len(), 2);
+        assert_eq!(applied[0].forensics_key, "I");
+        assert_eq!(applied[1], previous);
+    }
+
+    #[test]
+    fn failed_prefs_application_keeps_previous_settings_and_does_not_persist() {
+        let mut current = OverlayPrefs::default();
+        let previous = current.clone();
+        let mut applied = Vec::new();
+        let mut persisted = false;
+        let result = commit_overlay_prefs(
+            &mut current,
+            OverlayPrefs {
+                forensics_key: "I".into(),
+                ..previous.clone()
+            },
+            |prefs| {
+                applied.push(prefs.clone());
+                if prefs.forensics_key == "I" {
+                    Err("overlay_config_dispatch_failed".to_string())
+                } else {
+                    Ok(())
+                }
+            },
+            |_| {
+                persisted = true;
+                Ok(())
+            },
+        );
+        assert_eq!(result.unwrap_err(), "overlay_config_dispatch_failed");
+        assert_eq!(current, previous);
+        assert_eq!(applied.len(), 2);
+        assert_eq!(applied[1], previous);
+        assert!(!persisted);
+    }
+
+    #[test]
+    fn invalid_prefs_are_rejected_before_application_or_persistence() {
+        let mut current = OverlayPrefs::default();
+        let previous = current.clone();
+        let mut apply_called = false;
+        let mut persist_called = false;
+        let result = commit_overlay_prefs(
+            &mut current,
+            OverlayPrefs {
+                forensics_key: "Ctrl+Ctrl+I".into(),
+                ..previous.clone()
+            },
+            |_| {
+                apply_called = true;
+                Ok(())
+            },
+            |_| {
+                persist_called = true;
+                Ok(())
+            },
+        );
+        assert_eq!(result.unwrap_err(), "invalid_forensicsKey");
+        assert!(!apply_called);
+        assert!(!persist_called);
+        assert_eq!(current, previous);
+    }
+
+    #[test]
+    fn atomic_prefs_replace_round_trips_custom_bindings() {
+        let id = PREFS_TEMP_ID.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!(
+            "the-fated-prefs-round-trip-{}-{id}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&root).expect("create test directory");
+        let target = root.join("overlay-prefs.json");
+        fs::write(&target, "previous preferences").expect("create old preferences file");
+        let expected = OverlayPrefs {
+            forensics_key: "I".into(),
+            call_match_key: "Ctrl+I".into(),
+            ..OverlayPrefs::default()
+        }
+        .validated_for_save()
+        .expect("valid I and Ctrl+I bindings should coexist");
+
+        save_overlay_prefs_at_path(&target, &expected).expect("replace existing preferences");
+        let actual = serde_json::from_slice::<OverlayPrefs>(
+            &fs::read(&target).expect("read written preferences"),
+        )
+        .expect("written preferences should parse");
+        assert_eq!(actual, expected);
+        assert_eq!(fs::read_dir(&root).expect("list test directory").count(), 1);
+        fs::remove_dir_all(root).expect("remove test directory");
+    }
+
+    #[test]
+    fn failed_atomic_prefs_replace_leaves_existing_target_untouched() {
+        let id = PREFS_TEMP_ID.fetch_add(1, Ordering::Relaxed);
+        let root =
+            std::env::temp_dir().join(format!("the-fated-prefs-test-{}-{id}", std::process::id()));
+        let target = root.join("overlay-prefs.json");
+        fs::create_dir_all(&target).expect("create target directory");
+        let sentinel = target.join("keep.txt");
+        fs::write(&sentinel, "previous preferences").expect("create sentinel");
+
+        let error = save_overlay_prefs_at_path(&target, &OverlayPrefs::default())
+            .expect_err("a file cannot replace a directory");
+        assert!(error.starts_with("overlay_prefs_replace_failed:"));
+        assert_eq!(
+            fs::read_to_string(&sentinel).expect("sentinel should remain"),
+            "previous preferences"
+        );
+        assert_eq!(
+            fs::read_dir(&root)
+                .expect("target parent should remain")
+                .count(),
+            1,
+            "temporary file should be removed after failure"
+        );
+        fs::remove_dir_all(root).expect("remove test directory");
     }
 
     #[test]

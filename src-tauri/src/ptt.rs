@@ -11,11 +11,78 @@ pub const TARGET_GAME_PROCESS: &str = "TheIsleClient-Win64-Shipping.exe";
 pub const POLL_INTERVAL: Duration = Duration::from_millis(10);
 
 pub const SUPPORTED_PTT_KEYS: &[&str] = &[
-    "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M",
-    "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z",
-    "0", "1", "2", "3", "4", "5", "6", "7", "8", "9",
-    "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12",
-    "Mouse4", "Mouse5", "CapsLock", "LeftAlt", "RightCtrl",
+    "A",
+    "B",
+    "C",
+    "D",
+    "E",
+    "F",
+    "G",
+    "H",
+    "I",
+    "J",
+    "K",
+    "L",
+    "M",
+    "N",
+    "O",
+    "P",
+    "Q",
+    "R",
+    "S",
+    "T",
+    "U",
+    "V",
+    "W",
+    "X",
+    "Y",
+    "Z",
+    "0",
+    "1",
+    "2",
+    "3",
+    "4",
+    "5",
+    "6",
+    "7",
+    "8",
+    "9",
+    "F1",
+    "F2",
+    "F3",
+    "F4",
+    "F5",
+    "F6",
+    "F7",
+    "F8",
+    "F9",
+    "F10",
+    "F11",
+    "F12",
+    "Mouse4",
+    "Mouse5",
+    "Tab",
+    "CapsLock",
+    "Space",
+    "LeftShift",
+    "RightShift",
+    "LeftCtrl",
+    "RightCtrl",
+    "LeftAlt",
+    "RightAlt",
+    "Semicolon",
+    "Equal",
+    "Comma",
+    "Minus",
+    "NumpadAdd",
+    "NumpadSubtract",
+    "Period",
+    "Slash",
+    "Backquote",
+    "BracketLeft",
+    "Backslash",
+    "BracketRight",
+    "Quote",
 ];
 
 #[derive(Debug, Clone, Deserialize)]
@@ -556,7 +623,7 @@ fn is_combo_down(combo: &PttCombo, allow_numpad_alias: bool) -> bool {
 }
 
 fn is_combo_down_exact(combo: &PttCombo) -> bool {
-    if !modifiers_match_exactly(combo) {
+    if !encounter_modifiers_match_exactly_with(combo, is_vk_down) {
         return false;
     }
     is_vk_down(combo.key_vk)
@@ -569,10 +636,6 @@ fn is_primary_key_down(combo: &PttCombo) -> bool {
         0x12 => is_vk_down(0x12) || is_vk_down(0xA4) || is_vk_down(0xA5),
         _ => is_vk_down(combo.key_vk),
     }
-}
-
-fn modifiers_match_exactly(combo: &PttCombo) -> bool {
-    modifiers_match_exactly_with(combo, is_vk_down)
 }
 
 fn modifiers_match_exactly_with(combo: &PttCombo, is_down: impl Fn(u16) -> bool) -> bool {
@@ -606,6 +669,52 @@ fn modifiers_match_exactly_with(combo: &PttCombo, is_down: impl Fn(u16) -> bool)
             !left_down && !right_down
         }
     })
+}
+
+fn encounter_modifiers_match_exactly_with(combo: &PttCombo, is_down: impl Fn(u16) -> bool) -> bool {
+    !is_down(0x5B) && !is_down(0x5C) && modifiers_match_exactly_with(combo, is_down)
+}
+
+pub(crate) fn exact_combos_overlap(left: &PttCombo, right: &PttCombo) -> bool {
+    left.key_vk == right.key_vk
+        && (0..64).any(|state| {
+            let is_down = |vk| modifier_state_is_down(vk, state);
+            encounter_modifiers_match_exactly_with(left, is_down)
+                && encounter_modifiers_match_exactly_with(right, is_down)
+        })
+}
+
+pub(crate) fn exact_combo_overlaps_zoom(
+    exact: &PttCombo,
+    zoom: &PttCombo,
+    allow_numpad_alias: bool,
+) -> bool {
+    let same_primary = exact.key_vk == zoom.key_vk;
+    let numpad_alias = allow_numpad_alias
+        && zoom.modifiers.is_empty()
+        && ((zoom.key_vk == 0xBB && exact.key_vk == 0x6B)
+            || (zoom.key_vk == 0xBD && exact.key_vk == 0x6D));
+    (same_primary || numpad_alias)
+        && (0..64).any(|state| {
+            let is_down = |vk| modifier_state_is_down(vk, state);
+            encounter_modifiers_match_exactly_with(exact, is_down)
+                && zoom.modifiers.iter().all(|&modifier| is_down(modifier))
+        })
+}
+
+fn modifier_state_is_down(vk: u16, state: u32) -> bool {
+    match vk {
+        0xA2 => state & (1 << 0) != 0,
+        0xA3 => state & (1 << 1) != 0,
+        0x11 => state & ((1 << 0) | (1 << 1)) != 0,
+        0xA0 => state & (1 << 2) != 0,
+        0xA1 => state & (1 << 3) != 0,
+        0x10 => state & ((1 << 2) | (1 << 3)) != 0,
+        0xA4 => state & (1 << 4) != 0,
+        0xA5 => state & (1 << 5) != 0,
+        0x12 => state & ((1 << 4) | (1 << 5)) != 0,
+        _ => false,
+    }
 }
 
 fn watcher_loop(app: AppHandle, inner: Arc<(Mutex<PttShared>, Condvar)>) {
@@ -825,6 +934,34 @@ mod tests {
         for key in SUPPORTED_PTT_KEYS {
             assert!(key_to_vk(key).is_some(), "missing VK for {key}");
         }
+        for key in [
+            "Space",
+            "Tab",
+            "LeftCtrl",
+            "RightCtrl",
+            "LeftShift",
+            "RightShift",
+            "LeftAlt",
+            "RightAlt",
+            "Semicolon",
+            "Equal",
+            "Comma",
+            "Minus",
+            "NumpadAdd",
+            "NumpadSubtract",
+            "Period",
+            "Slash",
+            "Backquote",
+            "BracketLeft",
+            "Backslash",
+            "BracketRight",
+            "Quote",
+        ] {
+            assert!(
+                SUPPORTED_PTT_KEYS.contains(&key),
+                "desktop info omitted parser-supported key {key}"
+            );
+        }
     }
 
     #[test]
@@ -957,6 +1094,14 @@ mod tests {
         let plain = parse_ptt_combo("I").expect("combo should parse");
         assert!(modifiers_match_keys(&plain, &[]));
         assert!(!modifiers_match_keys(&plain, &[0xA2]));
+    }
+
+    #[test]
+    fn encounter_modifier_matching_rejects_windows_meta_keys() {
+        let plain = parse_ptt_combo("I").expect("I should remain supported");
+        assert!(encounter_modifiers_match_exactly_with(&plain, |_| false));
+        assert!(!encounter_modifiers_match_exactly_with(&plain, |vk| vk == 0x5B));
+        assert!(!encounter_modifiers_match_exactly_with(&plain, |vk| vk == 0x5C));
     }
 
     #[test]

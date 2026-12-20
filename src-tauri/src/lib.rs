@@ -38,6 +38,7 @@ pub struct DesktopInfo {
     pub platform: &'static str,
     pub ptt_keys: &'static [&'static str],
     pub overlay_available: bool,
+    pub encounter_hotkeys_supported: bool,
 }
 
 fn sanitize_map_state(raw: OverlayMapStatePayload) -> OverlayMapStatePayload {
@@ -130,7 +131,7 @@ fn set_overlay_notice(
     } else {
         payload.expires_in_ms.unwrap_or(15_000).min(65_000)
     };
-    let _ = app.emit_to(
+    app.emit_to(
         "overlay",
         "voice-overlay-notice",
         OverlayNoticePayload {
@@ -138,7 +139,8 @@ fn set_overlay_notice(
             text,
             expires_in_ms: Some(expires_in_ms),
         },
-    );
+    )
+    .map_err(|err| format!("overlay_notice_dispatch_failed: {err}"))?;
     Ok(())
 }
 
@@ -165,7 +167,7 @@ fn set_overlay_prefs(
     if !is_companion_origin(&url) {
         return Err("forbidden_origin".to_string());
     }
-    Ok(tray.set_prefs(&app, prefs, false))
+    tray.set_prefs(&app, prefs, false)
 }
 
 pub(crate) const BROWSER_ARGS: &str =
@@ -358,6 +360,7 @@ fn get_desktop_info(
         version: env!("CARGO_PKG_VERSION").to_string(),
         platform: std::env::consts::OS,
         ptt_keys: SUPPORTED_PTT_KEYS,
+        encounter_hotkeys_supported: cfg!(windows),
         overlay_available: tray::overlay_available(
             &prefs,
             tray.is_game_foreground(),
@@ -707,6 +710,23 @@ mod tests {
             Err("window builder failed".to_string())
         });
         assert_eq!(result, Err("window builder failed".to_string()));
+    }
+
+    #[test]
+    fn desktop_info_advertises_encounter_hotkey_support_in_camel_case() {
+        let value = serde_json::to_value(DesktopInfo {
+            version: "0.1.7".into(),
+            platform: std::env::consts::OS,
+            ptt_keys: SUPPORTED_PTT_KEYS,
+            overlay_available: false,
+            encounter_hotkeys_supported: cfg!(windows),
+        })
+        .expect("desktop info should serialize");
+        assert_eq!(
+            value["encounterHotkeysSupported"],
+            serde_json::Value::Bool(cfg!(windows))
+        );
+        assert!(value.get("encounter_hotkeys_supported").is_none());
     }
 
     #[test]

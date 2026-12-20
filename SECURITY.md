@@ -23,11 +23,11 @@ This document describes the security model, permission boundaries, and vulnerabi
 
 - **Minimal Key Watching:**
   - Navigating away from `/voice` immediately disarms PTT (`on_page_load`) and resets tray voice state. The watcher sleeps when PTT, map zoom, and encounter shortcuts are all inactive.
-  - While armed, `GetAsyncKeyState` polls **only** the single virtual-key/modifier combo configured by the user (every 10 ms), using an `awaiting_release_before_arm` guard so holding a key while arming cannot latch the mic open.
+  - While armed, PTT reads only the configured virtual-key/modifier combo (every 10 ms), using an `awaiting_release_before_arm` guard so holding a key while arming cannot latch the mic open. The same loop checks map zoom and encounter bindings only while those features are active.
   - It never installs a global keyboard hook (`SetWindowsHookEx`), never logs or buffers arbitrary keystrokes, and emits only a boolean `{ pressed }` state to the companion page while PTT is armed.
 - **Encounter Shortcuts:**
   - While The Isle is foreground, the same watcher polls only the configured forensics and call-match combos, even when overlays are hidden. Each fires once when the primary key goes down with the exact modifier set and waits for release after a focus or binding change.
-  - The origin-checked `get_desktop_info` command reports `overlayAvailable` only when the game is foreground, notices and overlay visibility are enabled, the native overlay window is visible, and message delivery is set to `auto`.
+  - The origin-checked `get_desktop_info` command reports `encounterHotkeysSupported` as true on Windows, independent of overlay preferences. It reports `overlayAvailable` only when the game is foreground, notices and overlay visibility are enabled, the native overlay window is visible, and message delivery is set to `auto`.
   - It emits only `{ kind: "forensics" | "callMatch" }` to the `main` window, and only while that window's current URL passes the companion-origin check. No shortcut is emitted while Steam sign-in or another origin is loaded.
 - **Process Focus Check (`game_only` mode):**
   - When "Only when The Isle is focused" is enabled, `is_the_isle_foreground()` inspects the foreground window's PID via `GetForegroundWindow`, `GetWindowThreadProcessId`, `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, ...)`, and `QueryFullProcessImageNameW` strictly to match the executable basename `TheIsleClient-Win64-Shipping.exe` (case-insensitively).
@@ -38,9 +38,10 @@ This document describes the security model, permission boundaries, and vulnerabi
 
 - **Isolated Local HUD Window:**
   - The overlay window (`overlay`) is a local static asset (`WebviewUrl::App("overlay.html")`) configured as `decorations(false)`, `transparent(true)`, `always_on_top(true)`, `skip_taskbar(true)`, `focused(false)`, and `set_ignore_cursor_events(true)` (plus CSS `pointer-events: none`) so it can never intercept mouse/keyboard input or steal game focus.
-- **Safe Rendering & Upcoming Transient Notices:**
+- **Safe Rendering & Transient Notices:**
   - `overlay.html` updates text strictly via `textContent` and CSS classes (`NOT CONNECTED`, `NOT TALKING`, `TALKING`, `DEAFENED`)—never `innerHTML`, `outerHTML`, `insertAdjacentHTML`, or dynamic script evaluation.
-  - Planned transient in-game status/countdown notices on the overlay (such as the 60-second dinosaur storage countdown, storage voucher code, or voice-required warnings) are designed around the same rules: origin-checked IPC from `https://fated.laserfate.com` only, strict payload validation (allowed notice type, character/length limits, control-character stripping, automatic expiration), `textContent`-only DOM rendering, and a minimal local overlay capability limited strictly to receiving overlay events.
+  - Transient in-game status/countdown notices (such as storage countdowns, vouchers, or voice-required warnings) use origin-checked IPC from `https://fated.laserfate.com`, strict payload validation (allowed notice type, character/length limits, control-character stripping, automatic expiration), and `textContent`-only DOM rendering.
+  - `set_overlay_notice` returns an error when the native event dispatch fails. A successful return means the event was accepted by Tauri's event dispatcher; there is no renderer acknowledgment, so it does not confirm that the overlay displayed the notice.
 
 ## Reporting a Vulnerability
 
