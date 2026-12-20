@@ -9,6 +9,7 @@ use security::{
     is_microphone_allowed, sanitize_overlay_notice_text, NavigationDecision, COMPANION_URL,
 };
 use serde::{Deserialize, Serialize};
+use std::sync::Mutex;
 use tauri::webview::{NewWindowResponse, PageLoadEvent};
 use tauri::{Emitter, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_opener::OpenerExt;
@@ -169,42 +170,65 @@ fn set_overlay_prefs(
 pub(crate) const BROWSER_ARGS: &str =
     "--disable-features=msWebOOUI,msPdfOOUI --disable-background-timer-throttling";
 
-pub(crate) fn show_or_open_map_popout(app: &tauri::AppHandle) -> Result<(), String> {
-    if let Some(window) = app.get_webview_window("map-popout") {
-        let _ = window.unminimize();
-        let _ = window.show();
-        let _ = window.set_focus();
-        return Ok(());
+static MAP_POPOUT_LOCK: Mutex<()> = Mutex::new(());
+static VOICE_POPOUT_LOCK: Mutex<()> = Mutex::new(());
+
+fn open_or_create_popout<T>(
+    lock: &Mutex<()>,
+    existing: impl FnOnce() -> Option<T>,
+    show: impl FnOnce(T) -> Result<(), String>,
+    create: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(window) = existing() {
+        show(window)
+    } else {
+        create()
     }
-    let map_url: url::Url = format!("{COMPANION_URL}/map?popout=1")
-        .parse()
-        .map_err(|err: url::ParseError| err.to_string())?;
-    let nav_handle = app.clone();
-    let new_window_handle = app.clone();
-    WebviewWindowBuilder::new(app, "map-popout", WebviewUrl::External(map_url))
-        .title("Gateway Map · The Fated")
-        .inner_size(960.0, 820.0)
-        .min_inner_size(420.0, 420.0)
-        .additional_browser_args(BROWSER_ARGS)
-        .on_navigation(move |url| match classify_navigation(url) {
-            NavigationDecision::AllowInApp => true,
-            NavigationDecision::OpenExternal => {
-                let _ = nav_handle.opener().open_url(url.as_str(), None::<&str>);
-                false
-            }
-            NavigationDecision::Block => false,
-        })
-        .on_new_window(move |url, _features| {
-            if matches!(classify_navigation(&url), NavigationDecision::OpenExternal) {
-                let _ = new_window_handle
-                    .opener()
-                    .open_url(url.as_str(), None::<&str>);
-            }
-            NewWindowResponse::Deny
-        })
-        .build()
-        .map_err(|err| err.to_string())?;
-    Ok(())
+}
+
+pub(crate) fn show_or_open_map_popout(app: &tauri::AppHandle) -> Result<(), String> {
+    open_or_create_popout(
+        &MAP_POPOUT_LOCK,
+        || app.get_webview_window("map-popout"),
+        |window| {
+            window.unminimize().map_err(|err| err.to_string())?;
+            window.show().map_err(|err| err.to_string())?;
+            window.set_focus().map_err(|err| err.to_string())?;
+            Ok(())
+        },
+        || {
+            let map_url: url::Url = format!("{COMPANION_URL}/map?popout=1")
+                .parse()
+                .map_err(|err: url::ParseError| err.to_string())?;
+            let nav_handle = app.clone();
+            let new_window_handle = app.clone();
+            WebviewWindowBuilder::new(app, "map-popout", WebviewUrl::External(map_url))
+                .title("Gateway Map · The Fated")
+                .inner_size(960.0, 820.0)
+                .min_inner_size(420.0, 420.0)
+                .additional_browser_args(BROWSER_ARGS)
+                .on_navigation(move |url| match classify_navigation(url) {
+                    NavigationDecision::AllowInApp => true,
+                    NavigationDecision::OpenExternal => {
+                        let _ = nav_handle.opener().open_url(url.as_str(), None::<&str>);
+                        false
+                    }
+                    NavigationDecision::Block => false,
+                })
+                .on_new_window(move |url, _features| {
+                    if matches!(classify_navigation(&url), NavigationDecision::OpenExternal) {
+                        let _ = new_window_handle
+                            .opener()
+                            .open_url(url.as_str(), None::<&str>);
+                    }
+                    NewWindowResponse::Deny
+                })
+                .build()
+                .map(|_| ())
+                .map_err(|err| err.to_string())
+        },
+    )
 }
 
 #[tauri::command]
@@ -213,62 +237,63 @@ async fn open_map_popout(app: tauri::AppHandle, webview: tauri::Webview) -> Resu
     if !is_companion_origin(&url) {
         return Err("forbidden_origin".to_string());
     }
-    // Building a window inside a sync command deadlocks on Windows (blank window,
-    // frozen main UI). Run on the main thread from an async command instead.
-    let handle = app.clone();
-    app.run_on_main_thread(move || {
-        let _ = show_or_open_map_popout(&handle);
-    })
-    .map_err(|err| err.to_string())
+    // WebviewWindowBuilder deadlocks in sync commands and event handlers on Windows.
+    tauri::async_runtime::spawn_blocking(move || show_or_open_map_popout(&app))
+        .await
+        .map_err(|err| err.to_string())?
 }
 
 pub(crate) fn show_or_open_voice_popout(app: &tauri::AppHandle) -> Result<(), String> {
-    if let Some(window) = app.get_webview_window("voice-popout") {
-        let _ = window.unminimize();
-        let _ = window.show();
-        let _ = window.set_focus();
-        return Ok(());
-    }
-    let voice_url: url::Url = format!("{COMPANION_URL}/voice?popout=1")
-        .parse()
-        .map_err(|err: url::ParseError| err.to_string())?;
-    let nav_handle = app.clone();
-    let new_window_handle = app.clone();
-    WebviewWindowBuilder::new(app, "voice-popout", WebviewUrl::External(voice_url))
-        .title("Voice Mixer · The Fated")
-        .inner_size(480.0, 560.0)
-        .min_inner_size(380.0, 420.0)
-        .additional_browser_args(BROWSER_ARGS)
-        .on_navigation(move |url| match classify_navigation(url) {
-            NavigationDecision::AllowInApp => true,
-            NavigationDecision::OpenExternal => {
-                let _ = nav_handle.opener().open_url(url.as_str(), None::<&str>);
-                false
-            }
-            NavigationDecision::Block => false,
-        })
-        .on_new_window(move |url, _features| {
-            if matches!(classify_navigation(&url), NavigationDecision::OpenExternal) {
-                let _ = new_window_handle
-                    .opener()
-                    .open_url(url.as_str(), None::<&str>);
-            }
-            NewWindowResponse::Deny
-        })
-        .on_permission_request(|webview, kind| {
-            let allowed = webview
-                .url()
-                .is_ok_and(|url| is_microphone_allowed(&url))
-                && matches!(kind, tauri::webview::PermissionKind::Microphone);
-            if allowed {
-                tauri::webview::PermissionResponse::Allow
-            } else {
-                tauri::webview::PermissionResponse::Deny
-            }
-        })
-        .build()
-        .map_err(|err| err.to_string())?;
-    Ok(())
+    open_or_create_popout(
+        &VOICE_POPOUT_LOCK,
+        || app.get_webview_window("voice-popout"),
+        |window| {
+            window.unminimize().map_err(|err| err.to_string())?;
+            window.show().map_err(|err| err.to_string())?;
+            window.set_focus().map_err(|err| err.to_string())?;
+            Ok(())
+        },
+        || {
+            let voice_url: url::Url = format!("{COMPANION_URL}/voice?popout=1")
+                .parse()
+                .map_err(|err: url::ParseError| err.to_string())?;
+            let nav_handle = app.clone();
+            let new_window_handle = app.clone();
+            WebviewWindowBuilder::new(app, "voice-popout", WebviewUrl::External(voice_url))
+                .title("Voice Mixer · The Fated")
+                .inner_size(480.0, 560.0)
+                .min_inner_size(380.0, 420.0)
+                .additional_browser_args(BROWSER_ARGS)
+                .on_navigation(move |url| match classify_navigation(url) {
+                    NavigationDecision::AllowInApp => true,
+                    NavigationDecision::OpenExternal => {
+                        let _ = nav_handle.opener().open_url(url.as_str(), None::<&str>);
+                        false
+                    }
+                    NavigationDecision::Block => false,
+                })
+                .on_new_window(move |url, _features| {
+                    if matches!(classify_navigation(&url), NavigationDecision::OpenExternal) {
+                        let _ = new_window_handle
+                            .opener()
+                            .open_url(url.as_str(), None::<&str>);
+                    }
+                    NewWindowResponse::Deny
+                })
+                .on_permission_request(|webview, kind| {
+                    let allowed = webview.url().is_ok_and(|url| is_microphone_allowed(&url))
+                        && matches!(kind, tauri::webview::PermissionKind::Microphone);
+                    if allowed {
+                        tauri::webview::PermissionResponse::Allow
+                    } else {
+                        tauri::webview::PermissionResponse::Deny
+                    }
+                })
+                .build()
+                .map(|_| ())
+                .map_err(|err| err.to_string())
+        },
+    )
 }
 
 #[tauri::command]
@@ -277,13 +302,24 @@ async fn open_voice_popout(app: tauri::AppHandle, webview: tauri::Webview) -> Re
     if !is_companion_origin(&url) {
         return Err("forbidden_origin".to_string());
     }
-    // Building a window inside a sync command deadlocks on Windows (blank window,
-    // frozen main UI). Run on the main thread from an async command instead.
-    let handle = app.clone();
-    app.run_on_main_thread(move || {
-        let _ = show_or_open_voice_popout(&handle);
-    })
-    .map_err(|err| err.to_string())
+    // Keep WebviewWindowBuilder off the Windows UI thread; return its failure to IPC.
+    tauri::async_runtime::spawn_blocking(move || show_or_open_voice_popout(&app))
+        .await
+        .map_err(|err| err.to_string())?
+}
+
+pub(crate) fn spawn_map_popout_from_tray(app: &tauri::AppHandle) {
+    let app = app.clone();
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        let _ = show_or_open_map_popout(&app);
+    });
+}
+
+pub(crate) fn spawn_voice_popout_from_tray(app: &tauri::AppHandle) {
+    let app = app.clone();
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        let _ = show_or_open_voice_popout(&app);
+    });
 }
 
 #[tauri::command]
@@ -608,6 +644,56 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use std::thread;
+    use std::time::Duration;
+
+    #[test]
+    fn popout_requests_serialize_and_reuse_the_window() {
+        let lock = Arc::new(Mutex::new(()));
+        let exists = Arc::new(AtomicBool::new(false));
+        let created = Arc::new(AtomicUsize::new(0));
+        let shown = Arc::new(AtomicUsize::new(0));
+        let mut workers = Vec::new();
+
+        for _ in 0..2 {
+            let lock = Arc::clone(&lock);
+            let exists = Arc::clone(&exists);
+            let created = Arc::clone(&created);
+            let shown = Arc::clone(&shown);
+            workers.push(thread::spawn(move || {
+                open_or_create_popout(
+                    &lock,
+                    || exists.load(Ordering::Acquire).then_some(()),
+                    |_| {
+                        shown.fetch_add(1, Ordering::Relaxed);
+                        Ok(())
+                    },
+                    || {
+                        created.fetch_add(1, Ordering::Relaxed);
+                        thread::sleep(Duration::from_millis(10));
+                        exists.store(true, Ordering::Release);
+                        Ok(())
+                    },
+                )
+            }));
+        }
+
+        for worker in workers {
+            worker.join().expect("popout request should finish").unwrap();
+        }
+        assert_eq!(created.load(Ordering::Relaxed), 1);
+        assert_eq!(shown.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn popout_creation_error_is_returned_to_the_caller() {
+        let result = open_or_create_popout(&Mutex::new(()), || None::<()>, |_| Ok(()), || {
+            Err("window builder failed".to_string())
+        });
+        assert_eq!(result, Err("window builder failed".to_string()));
+    }
 
     #[test]
     fn sanitizes_map_state_and_fails_closed() {
