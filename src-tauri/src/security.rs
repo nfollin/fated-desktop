@@ -1,7 +1,7 @@
 use url::Url;
 
-pub const COMPANION_URL: &str = "https://fated.laserfate.com";
-const COMPANION_HOST: &str = "fated.laserfate.com";
+pub const COMPANION_URL: &str = "https://fatedwilds.com";
+const COMPANION_HOST: &str = "fatedwilds.com";
 const STEAM_OPENID_HOSTS: [&str; 2] = ["steamcommunity.com", "login.steampowered.com"];
 pub const INSTALLER_PATH: &str = "/downloads/TheFated-Setup.exe";
 pub const INSTALLER_MSI_PATH: &str = "/downloads/TheFated-Setup.msi";
@@ -195,11 +195,11 @@ mod tests {
     #[test]
     fn allows_companion_and_steam_openid_in_app() {
         assert_eq!(
-            classify_navigation_str("https://fated.laserfate.com/"),
+            classify_navigation_str("https://fatedwilds.com/"),
             NavigationDecision::AllowInApp
         );
         assert_eq!(
-            classify_navigation_str("https://fated.laserfate.com/voice?from=desktop"),
+            classify_navigation_str("https://fatedwilds.com/voice?from=desktop"),
             NavigationDecision::AllowInApp
         );
         assert_eq!(
@@ -219,7 +219,7 @@ mod tests {
             NavigationDecision::OpenExternal
         );
         assert_eq!(
-            classify_navigation_str("https://fated.laserfate.com.evil.example/"),
+            classify_navigation_str("https://fatedwilds.com.evil.example/"),
             NavigationDecision::OpenExternal
         );
         assert_eq!(
@@ -227,7 +227,7 @@ mod tests {
             NavigationDecision::OpenExternal
         );
         assert_eq!(
-            classify_navigation_str("https://fated.laserfate.com:8443/"),
+            classify_navigation_str("https://fatedwilds.com:8443/"),
             NavigationDecision::OpenExternal
         );
     }
@@ -235,16 +235,16 @@ mod tests {
     #[test]
     fn blocks_insecure_or_dangerous_schemes_and_userinfo() {
         for blocked in [
-            "http://fated.laserfate.com/",
+            "http://fatedwilds.com/",
             "http://localhost:4321/",
             "http://127.0.0.1:4321/",
             "file:///C:/Windows/System32/cmd.exe",
             "javascript:alert(1)",
             "data:text/html,<script>alert(1)</script>",
-            "blob:https://fated.laserfate.com/abc",
+            "blob:https://fatedwilds.com/abc",
             "vbscript:msgbox(1)",
             "ftp://example.com/file",
-            "https://user:pass@fated.laserfate.com/",
+            "https://user:pass@fatedwilds.com/",
             "https://user@www.twitch.tv/laserfate",
             "not a url",
         ] {
@@ -259,16 +259,16 @@ mod tests {
     #[test]
     fn microphone_is_only_allowed_for_companion_origin() {
         assert!(is_microphone_allowed(
-            &Url::parse("https://fated.laserfate.com/voice").unwrap()
+            &Url::parse("https://fatedwilds.com/voice").unwrap()
         ));
         assert!(!is_microphone_allowed(
             &Url::parse("https://steamcommunity.com/openid/login").unwrap()
         ));
         assert!(!is_microphone_allowed(
-            &Url::parse("https://fated.laserfate.com:8443/voice").unwrap()
+            &Url::parse("https://fatedwilds.com:8443/voice").unwrap()
         ));
         assert!(!is_microphone_allowed(
-            &Url::parse("http://fated.laserfate.com/voice").unwrap()
+            &Url::parse("http://fatedwilds.com/voice").unwrap()
         ));
     }
 
@@ -315,10 +315,10 @@ mod tests {
         assert!(!is_valid_sha256_hex(&"g1".repeat(32)));
 
         assert!(is_allowed_installer_url(
-            &Url::parse("https://fated.laserfate.com/downloads/TheFated-Setup.exe").unwrap()
+            &Url::parse("https://fatedwilds.com/downloads/TheFated-Setup.exe").unwrap()
         ));
         assert!(is_allowed_installer_url(
-            &Url::parse("https://fated.laserfate.com/downloads/TheFated-Setup.msi").unwrap()
+            &Url::parse("https://fatedwilds.com/downloads/TheFated-Setup.msi").unwrap()
         ));
         assert!(is_allowed_installer_url(
             &Url::parse(
@@ -333,11 +333,11 @@ mod tests {
             &Url::parse("https://release-assets.githubusercontent.com/github-production-release-asset-123/asset?token=xyz").unwrap()
         ));
         for bad in [
-            "http://fated.laserfate.com/downloads/TheFated-Setup.exe",
-            "https://fated.laserfate.com/downloads/Other.exe",
-            "https://fated.laserfate.com/downloads/TheFated-Setup.exe?foo=1",
+            "http://fatedwilds.com/downloads/TheFated-Setup.exe",
+            "https://fatedwilds.com/downloads/Other.exe",
+            "https://fatedwilds.com/downloads/TheFated-Setup.exe?foo=1",
             "https://evil.example/downloads/TheFated-Setup.exe",
-            "https://fated.laserfate.com:8443/downloads/TheFated-Setup.exe",
+            "https://fatedwilds.com:8443/downloads/TheFated-Setup.exe",
             "http://github.com/nfollin/fated-desktop/releases/download/v0.1.4/TheFated-0.1.4-x64.msi",
             "https://github.com/other/repo/releases/download/v0.1.4/TheFated-0.1.4-x64.msi",
             "https://github.com/nfollin/fated-desktop/releases/download/v0.1.4/TheFated-0.1.4-x64.msi?foo=1",

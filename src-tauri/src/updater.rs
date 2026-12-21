@@ -515,7 +515,7 @@ mod tests {
         assert_eq!(status.latest_version.as_deref(), Some("0.2.0"));
         assert_eq!(
             status.download_url.as_deref(),
-            Some("https://fated.laserfate.com/downloads/TheFated-Setup.exe")
+            Some("https://fatedwilds.com/downloads/TheFated-Setup.exe")
         );
         assert_eq!(status.sha256.as_deref(), Some("a".repeat(64).as_str()));
 

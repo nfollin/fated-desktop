@@ -1695,7 +1695,7 @@ mod tests {
 
     #[test]
     fn pickup_intent_origin_check_rejects_untrusted_webviews() {
-        let trusted = "https://fated.laserfate.com/voice"
+        let trusted = "https://fatedwilds.com/voice"
             .parse()
             .expect("trusted URL should parse");
         let untrusted = "https://example.com/voice"
