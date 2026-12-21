@@ -1,6 +1,6 @@
 # Privacy Policy
 
-This policy explains what **fatedwilds.com** Windows desktop companion app (`nfollin/fated-desktop`, `com.laserfate.thefated`) accesses on your PC, how it interacts with `https://fatedwilds.com` and The Isle, and what stays strictly local.
+This policy explains what **Fated Wilds** Windows desktop companion app (`nfollin/fated-desktop`, `com.laserfate.thefated`) accesses on your PC, how it interacts with `https://fatedwilds.com` and The Isle, and what stays strictly local.
 
 ## 1. No Telemetry, Analytics, or Crash Uploads
 
@@ -36,6 +36,6 @@ All other HTTPS links open in your default web browser outside the app.
 
 ## 6. Uninstalling & Removing Local Data
 
-- Uninstall **fatedwilds.com** at any time from **Windows Settings → Apps → Installed apps**.
+- Uninstall **Fated Wilds** at any time from **Windows Settings → Apps → Installed apps**.
 - To remove all local WebView2 cookies and cached site preferences, delete the `%LocalAppData%\com.laserfate.thefated` folder after quitting the app from the system tray.
 - For privacy questions or feedback, contact `@nfollin` via `https://github.com/nfollin/fated-desktop`.

@@ -214,7 +214,7 @@ pub(crate) fn show_or_open_map_popout(app: &tauri::AppHandle) -> Result<(), Stri
             let nav_handle = app.clone();
             let new_window_handle = app.clone();
             WebviewWindowBuilder::new(app, "map-popout", WebviewUrl::External(map_url))
-                .title("Gateway Map · fatedwilds.com")
+                .title("Gateway Map · Fated Wilds")
                 .inner_size(960.0, 820.0)
                 .min_inner_size(420.0, 420.0)
                 .additional_browser_args(BROWSER_ARGS)
@@ -270,7 +270,7 @@ pub(crate) fn show_or_open_voice_popout(app: &tauri::AppHandle) -> Result<(), St
             let nav_handle = app.clone();
             let new_window_handle = app.clone();
             WebviewWindowBuilder::new(app, "voice-popout", WebviewUrl::External(voice_url))
-                .title("Voice Mixer · fatedwilds.com")
+                .title("Voice Mixer · Fated Wilds")
                 .inner_size(480.0, 560.0)
                 .min_inner_size(380.0, 420.0)
                 .additional_browser_args(BROWSER_ARGS)
@@ -446,7 +446,7 @@ pub(crate) fn create_main_window(app: &tauri::AppHandle) -> tauri::Result<tauri:
     let new_window_handle = app.clone();
 
     WebviewWindowBuilder::new(app, "main", WebviewUrl::External(companion_url))
-        .title("fatedwilds.com")
+        .title("Fated Wilds")
         .inner_size(1280.0, 860.0)
         .min_inner_size(380.0, 640.0)
         .additional_browser_args(BROWSER_ARGS)
@@ -572,7 +572,7 @@ pub fn run() {
                 "overlay",
                 WebviewUrl::App("overlay.html".into()),
             )
-            .title("fatedwilds.com Overlay")
+            .title("Fated Wilds Overlay")
             .decorations(false)
             .transparent(true)
             .shadow(false)
@@ -606,7 +606,7 @@ pub fn run() {
                 "map-overlay",
                 WebviewUrl::App("map-overlay.html".into()),
             )
-            .title("fatedwilds.com Map Overlay")
+            .title("Fated Wilds Map Overlay")
             .decorations(false)
             .transparent(true)
             .shadow(false)
@@ -669,7 +669,7 @@ pub fn run() {
             }
         })
         .run(tauri::generate_context!())
-        .expect("error while running fatedwilds.com desktop application");
+        .expect("error while running Fated Wilds desktop application");
 }
 
 #[cfg(test)]

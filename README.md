@@ -1,6 +1,6 @@
-# fatedwilds.com — Windows Desktop Companion
+# Fated Wilds — Windows Desktop Companion
 
-**fatedwilds.com** (`com.laserfate.thefated`) is the official Windows desktop companion app for [**fatedwilds.com**](https://fatedwilds.com/) (*The Isle: Evrima*). Built with [Tauri v2](https://v2.tauri.app/) and Microsoft Edge WebView2 in Rust and JavaScript, it wraps the live companion web app with OS-wide Push-to-Talk, click-through in-game HUD overlays, system tray controls, and verified in-app updates—without touching game files, game memory, or Easy Anti-Cheat (EAC).
+**Fated Wilds** (`com.laserfate.thefated`) is the official Windows desktop companion app for [**Fated Wilds**](https://fatedwilds.com/) (*The Isle: Evrima*). Built with [Tauri v2](https://v2.tauri.app/) and Microsoft Edge WebView2 in Rust and JavaScript, it wraps the live companion web app with OS-wide Push-to-Talk, click-through in-game HUD overlays, system tray controls, and verified in-app updates—without touching game files, game memory, or Easy Anti-Cheat (EAC).
 
 ---
 
@@ -19,7 +19,7 @@
 
 ### Companion Features (Player-Facing)
 
-Inside the app window, **fatedwilds.com** gives you access to the player companion features for *The Isle: Evrima*:
+Inside the app window, **Fated Wilds** gives you access to the player companion features for *The Isle: Evrima*:
 
 - **Nearby Proximity Voice (`/voice`):** 48 kHz spatial voice with directional **Stereo** (default), opt-in **3D Binaural (headphones)**, and **Mono** modes; Open Mic or Push-to-Talk, Mute, Deafen, **Auto-join voice on connect**, fast **Silence & report** (`F9` or `Shift+R`), live **Talking now** indicator, and a **Pop out mixer** window that stays usable across companion tabs. Includes device selection, a local input level meter, test tone, and local mic monitoring.
 - **Skin Catalog (`/skins`):** 2D illustrations and interactive 3D habitat viewer (SkinForge / Three.js) across playable species, growth preview, lighting controls, synchronized palettes, copyable Evrima Skin Creator preset codes, and **spawn-screen skin loadouts** for owned skins (applied automatically on the spawn-in screen; cannot be changed once spawned).
@@ -83,13 +83,13 @@ Proximity voice runs through a dedicated low-latency WebRTC audio server (`voice
 2. Under **Assets**, download **`TheFated-<version>-x64.msi`** (for example, `TheFated-0.1.5-x64.msi`).
 3. *(Optional)* Verify the installer checksum or GitHub build provenance attestation using the commands in [Verifying Your Download](#verifying-your-download-optional) below.
 4. Double-click the downloaded `.msi` file and step through the Windows Installer wizard.
-5. Launch **fatedwilds.com** from the Windows Start Menu or Desktop shortcut.
+5. Launch **Fated Wilds** from the Windows Start Menu or Desktop shortcut.
 
-### Option 2: Download from fatedwilds.com Companion Site
+### Option 2: Download from Fated Wilds Companion Site
 
 1. Visit [**https://fatedwilds.com/**](https://fatedwilds.com/) in your browser and sign in with Steam.
 2. Open the **Account** or **Voice** setup panel and click **Download Windows App** (which links directly to the latest verified release).
-3. Run the downloaded `.msi` installer and launch **fatedwilds.com**.
+3. Run the downloaded `.msi` installer and launch **Fated Wilds**.
 
 ### Windows Defender SmartScreen Note
 
@@ -122,7 +122,7 @@ gh attestation verify .\TheFated-0.1.5-x64.msi --repo nfollin/fated-desktop
 
 ### Updating
 
-**fatedwilds.com** checks [`https://fatedwilds.com/voice-config.json`](https://fatedwilds.com/voice-config.json) 5 seconds after startup and every 5 minutes thereafter:
+**Fated Wilds** checks [`https://fatedwilds.com/voice-config.json`](https://fatedwilds.com/voice-config.json) 5 seconds after startup and every 5 minutes thereafter:
 
 1. When a newer release is available, a **Needs update · vX.Y.Z** button appears in the companion header (alongside a `NEEDS UPDATE` badge on the overlay and **Needs Update — Reinstall vX.Y.Z** in the system tray menu).
 2. Click **Needs update** (or the tray menu item). The app downloads the new installer into `%LocalAppData%\com.laserfate.thefated\updates\`, verifies the MSI header bytes and full `SHA-256` digest, launches `msiexec.exe /i <installer> /passive`, and exits cleanly so the upgrade can complete.
@@ -130,8 +130,8 @@ gh attestation verify .\TheFated-0.1.5-x64.msi --repo nfollin/fated-desktop
 
 ### Uninstalling
 
-1. Quit **fatedwilds.com** completely by right-clicking its icon in the Windows system tray and choosing **Quit**.
-2. Open **Windows Settings → Apps → Installed apps**, locate **fatedwilds.com**, click the `⋯` menu, and select **Uninstall**.
+1. Quit **Fated Wilds** completely by right-clicking its icon in the Windows system tray and choosing **Quit**.
+2. Open **Windows Settings → Apps → Installed apps**, locate **Fated Wilds**, click the `⋯` menu, and select **Uninstall**.
 3. *(Optional)* To also delete local WebView2 cookies, cached site settings, `overlay-prefs.json`, and downloaded update packages, remove the app's local data directory in PowerShell:
 
 ```powershell
@@ -144,7 +144,7 @@ Remove-Item -Recurse -Force "$env:LOCALAPPDATA\com.laserfate.thefated"
 
 ### 1. Sign In & Configure Global Push-to-Talk
 
-1. Open **fatedwilds.com** and select **Sign in with Steam**. Authentication happens directly on Valve's `steamcommunity.com` / `login.steampowered.com` OpenID 2.0 pages—your Steam password and Steam Guard codes are never visible to fatedwilds.com.
+1. Open **Fated Wilds** and select **Sign in with Steam**. Authentication happens directly on Valve's `steamcommunity.com` / `login.steampowered.com` OpenID 2.0 pages—your Steam password and Steam Guard codes are never visible to Fated Wilds.
 2. Go to **Voice** (`/voice`), pick your input microphone and output device, verify your mic level meter, and connect to voice.
 3. Select **Push to Talk**, click the keybind button, and press any supported key, mouse button (`Mouse 4` / `Mouse 5`), or `Ctrl` / `Shift` / `Alt` combination.
 4. *(Recommended)* Enable **Only when The Isle is focused** so pressing your PTT key while typing or browsing outside *The Isle* never opens your mic.
@@ -169,8 +169,8 @@ Overlays automatically show when *The Isle* (`TheIsleClient-Win64-Shipping.exe`)
 
 ### 3. System Tray Controls
 
-- **Left-click** the tray icon (or launch **fatedwilds.com** again) to restore and focus the existing window.
-- **Closing the main window (`×`)** follows **When Closing Window** (default **Exit App**). Choose **Minimize to Tray** to keep fatedwilds.com running and preserve an active voice call.
+- **Left-click** the tray icon (or launch **Fated Wilds** again) to restore and focus the existing window.
+- **Closing the main window (`×`)** follows **When Closing Window** (default **Exit App**). Choose **Minimize to Tray** to keep Fated Wilds running and preserve an active voice call.
 - **Right-click** the tray icon for quick controls:
   - **Show** — Restore and focus the main companion window
   - **Toggle Mute** / **Toggle Deafen** / **Leave Voice** *(enabled while connected to voice)*
@@ -179,7 +179,7 @@ Overlays automatically show when *The Isle* (`TheIsleClient-Win64-Shipping.exe`)
   - **Voice Overlay Corner** — *Top Left*, *Top Right*, *Bottom Left*, *Bottom Right*
   - **When Closing Window** — **Exit App** (default) or **Minimize to Tray**
   - **Up to Date** / **Needs Update — Reinstall vX.Y.Z** — Trigger verified in-app update
-  - **Quit** — Disconnect and exit **fatedwilds.com** completely
+  - **Quit** — Disconnect and exit **Fated Wilds** completely
 
 ---
 
@@ -190,7 +190,7 @@ For complete details, read [**SECURITY.md**](SECURITY.md) and [**PRIVACY.md**](P
 - **Strict Companion Origin ACL:** Tauri capabilities (`src-tauri/capabilities/fated-remote.json`) and explicit Rust origin checks (`is_companion_origin` in `src-tauri/src/security.rs`) allow desktop IPC commands and microphone permissions **only** from `https://fatedwilds.com` (clean HTTPS, default port, no URL credentials).
 - **Safe Navigation:** Only `https://fatedwilds.com`, `https://steamcommunity.com`, and `https://login.steampowered.com` can load inside the app window. Other clean `https://` links open in your default external browser; `http://`, `file://`, `javascript:`, `data:`, `blob:`, and credentialed URLs are blocked outright.
 - **No Keylogging:** When Push-to-Talk or mini-map zoom hotkeys are armed, `fated-ptt-watcher` polls **only** your configured virtual key(s) via `GetAsyncKeyState` and sleeps on a `Condvar` at 0% CPU whenever disarmed. Arbitrary keys are never read, buffered, or transmitted.
-- **Easy Anti-Cheat (EAC) Safe:** *fatedwilds.com* never opens *The Isle* with `PROCESS_VM_READ` or `PROCESS_VM_WRITE`, never reads or modifies game files, and never injects DLLs or graphics hooks. Foreground detection uses `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)` + `QueryFullProcessImageNameW` solely to check whether the focused window is `TheIsleClient-Win64-Shipping.exe`.
+- **Easy Anti-Cheat (EAC) Safe:** *Fated Wilds* never opens *The Isle* with `PROCESS_VM_READ` or `PROCESS_VM_WRITE`, never reads or modifies game files, and never injects DLLs or graphics hooks. Foreground detection uses `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)` + `QueryFullProcessImageNameW` solely to check whether the focused window is `TheIsleClient-Win64-Shipping.exe`.
 - **Zero Telemetry:** No analytics SDKs, crash uploaders, or audio recordings.
 
 ---
@@ -227,7 +227,7 @@ npm run tauri build -- --bundles msi
 The compiled MSI installer is written to:
 
 ```text
-src-tauri/target/release/bundle/msi/fatedwilds.com_<version>_x64_en-US.msi
+src-tauri/target/release/bundle/msi/Fated Wilds_<version>_x64_en-US.msi
 ```
 
 Map and voice popouts are created on background workers and serialized by window label so repeated requests reuse the same window. Tauri documents that `WebviewWindowBuilder` deadlocks when called from synchronous commands and event handlers on Windows ([Tauri API note](https://docs.rs/tauri/latest/tauri/webview/struct.WebviewWindowBuilder.html)). Rust regression tests cover request serialization and close preference defaults.
@@ -292,10 +292,10 @@ fated-desktop/
 - **In-game overlays are not showing:**
   - Overlays intentionally hide whenever *The Isle* (`TheIsleClient-Win64-Shipping.exe`) is not the focused foreground window—click back into *The Isle* to view them.
   - Set *The Isle*'s video display mode to **Windowed Fullscreen (Borderless)** rather than exclusive fullscreen.
-  - Right-click **fatedwilds.com** in the system tray and verify **Show In-Game Overlays** and the desired **Overlay Elements** (*Voice Status*, *Action Notices*, *Top-Right Mini-Map*) are checked.
+  - Right-click **Fated Wilds** in the system tray and verify **Show In-Game Overlays** and the desired **Overlay Elements** (*Voice Status*, *Action Notices*, *Top-Right Mini-Map*) are checked.
   - If only the mini-map is hidden, check your **Account** settings to ensure **Broadcast Cloak** is turned off (and that your character is spawned in-game on Gateway).
 - **Microphone is silent or unavailable:**
   - Open **Windows Settings → Privacy & security → Microphone** and ensure both **Microphone access** and **Let desktop apps access your microphone** are enabled.
   - Select the desired input device on `/voice` and check your input gain and noise-gate threshold.
 - **Launching the app appears to do nothing:**
-  - Single-instance mode prevents duplicate windows. Check the Windows system tray (including the `^` hidden icons menu) and click **fatedwilds.com** icon to bring the existing window forward.
+  - Single-instance mode prevents duplicate windows. Check the Windows system tray (including the `^` hidden icons menu) and click **Fated Wilds** icon to bring the existing window forward.

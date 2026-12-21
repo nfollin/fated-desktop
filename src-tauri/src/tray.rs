@@ -604,13 +604,13 @@ fn commit_overlay_prefs(
 impl TrayState {
     fn refresh_tooltip(&self, state: &VoiceStatePayload, update: &OverlayUpdatePayload) {
         let base = if !state.connected {
-            "fatedwilds.com"
+            "Fated Wilds"
         } else if state.deafened {
-            "fatedwilds.com · Voice deafened"
+            "Fated Wilds · Voice deafened"
         } else if state.muted {
-            "fatedwilds.com · Voice muted"
+            "Fated Wilds · Voice muted"
         } else {
-            "fatedwilds.com · Voice connected"
+            "Fated Wilds · Voice connected"
         };
         let tooltip = if update.needs_update {
             if let Some(v) = update.latest_version.as_deref() {
@@ -968,7 +968,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayState> {
 
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .menu(&menu)
-        .tooltip("fatedwilds.com")
+        .tooltip("Fated Wilds")
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
             "show" => show_main_window(app),

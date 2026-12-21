@@ -1,8 +1,8 @@
 [package]
 name = "the-fated-desktop"
 version = "0.1.7"
-description = "fatedwilds.com companion desktop app with global Push-to-Talk"
-authors = ["fatedwilds.com"]
+description = "Fated Wilds companion desktop app with global Push-to-Talk"
+authors = ["Fated Wilds"]
 edition = "2021"
 
 [lib]

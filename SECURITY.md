@@ -1,6 +1,6 @@
 # Security Policy
 
-This document describes the security model, permission boundaries, and vulnerability reporting process for **fatedwilds.com** Windows desktop companion app (`nfollin/fated-desktop`, bundle ID `com.laserfate.thefated`), built with Tauri v2 and WebView2.
+This document describes the security model, permission boundaries, and vulnerability reporting process for **Fated Wilds** Windows desktop companion app (`nfollin/fated-desktop`, bundle ID `com.laserfate.thefated`), built with Tauri v2 and WebView2.
 
 ## Trust Boundary & Origin ACL
 
