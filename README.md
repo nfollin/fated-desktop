@@ -28,7 +28,7 @@ Inside the app window, **The Fated** gives you access to the player companion fe
 - **Friends & Group (`/friends`):** Steam friends sync filtered by *The Isle*, same-species groups synced into in-game packs/herds, automatic leadership transfer, and **Regroup tokens** (free token recharges every 90 minutes; bonus tokens cost `90` Coins of Fate) to move consenting out-of-combat groups together to a random Gateway location.
 - **Notifications (`/notifications`):** Unread bell badge (`99+` cap), filterable inbox (All, Invites, Updates & Clips, Messages), and inline **Join** / **Decline** buttons for pending group invites.
 - **Black Box, Campfire & Field Encounters (`/tapestry`, `/campfire`):** Post-mortem **Black Box Tapestry** life replays (unlocked 15 minutes after death) with downloadable/deletable dinosaur journals on `/account`; **Campfire** creator streams, clips, landmark memories (**Fossilized Moments**), and multi-generational **Living Genealogy** trees; blind 1.5 km **Call-Match** (`F7`) and proximity-gated **Carcass Forensics** (`F8` or `!inspect`); and life-bound **`!slay`** / **`!slay confirm`** self-slay in game chat.
-- **Account & Rewards (`/account`):** Steam profile and **Coins of Fate** balance/ledger, optional Twitch linking, **playtime rewards** (`12` coins per 10 min spawned; `72/hr`) and verified **stream watch rewards** (`24` coins per 10 min = `144/hr`, or `48` per 10 min = `288/hr` with the 2× subscriber bonus), **Broadcast Cloak**, **Custom message delivery** preference (**Automatic** overlay vs. **In-game system message**), and overlay/hotkey settings.
+- **Account & Rewards (`/account`):** Steam profile and **Coins of Fate** balance/ledger, optional Twitch linking, **playtime rewards** (`12` coins per 10 min spawned; `72/hr`) and verified **stream watch rewards** (`24` coins per 10 min = `144/hr`, or `48` per 10 min = `288/hr` with the 2× subscriber bonus), **Broadcast Cloak**, **Custom message delivery** preference (**Automatic** overlay vs. **In-game system message**), overlay/hotkey settings, and an opt-in Pteranodon pickup shortcut (Q suggested) with G to drop a carried baby.
 
 ---
 
@@ -163,6 +163,7 @@ Overlays automatically show when *The Isle* (`TheIsleClient-Win64-Shipping.exe`)
 | **Top-Right Mini-Map** | Enabled | Shows the Gateway mini-map, nearest landmark, heading cone, and zoom level |
 | **Mini-Map Trail** | Enabled | Draws a short breadcrumb trail behind your dinosaur on the mini-map (resets on species change) |
 | **Broadcast Cloak** | Disabled | Hides the live mini-map and location overlays while streaming (*Account settings*) |
+| **Pteranodon Pickup** | Off (Q suggested) | Enable the shortcut in **Account**. Press it once as a Pteranodon to pick up a nearby eligible baby, then press G once to drop it while *The Isle* is focused |
 | **Voice Overlay Corner** | `Top Left` | Positions the Voice & Notices HUD (`Top Left`, `Top Right`, `Bottom Left`, `Bottom Right`; stacks cleanly above the mini-map when set to `Top Right`) |
 | **Mini-Map Zoom In / Out** | `=` / `-` | Steps mini-map zoom across `1.5×`, `2.25×`, `3.5×` *(default)*, `5×`, `7.5×`, and `11×` while *The Isle* is focused (`Numpad +` / `Numpad -` also work with default `=` / `-` bindings) |
 
