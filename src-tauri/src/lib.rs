@@ -241,16 +241,41 @@ pub(crate) fn show_or_open_map_popout(app: &tauri::AppHandle) -> Result<(), Stri
     )
 }
 
+const POPOUT_OPEN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+async fn await_popout_result(
+    rx: tokio::sync::oneshot::Receiver<Result<(), String>>,
+    timeout: std::time::Duration,
+) -> Result<(), String> {
+    match tokio::time::timeout(timeout, rx).await {
+        Ok(Ok(result)) => result,
+        Ok(Err(_)) => Err("popout_channel_closed".to_string()),
+        Err(_) => Err("popout_timeout".to_string()),
+    }
+}
+
+async fn run_popout_on_main_thread(
+    app: tauri::AppHandle,
+    op: fn(&tauri::AppHandle) -> Result<(), String>,
+) -> Result<(), String> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let handle = app.clone();
+    app.run_on_main_thread(move || {
+        let _ = tx.send(op(&handle));
+    })
+    .map_err(|err| err.to_string())?;
+    await_popout_result(rx, POPOUT_OPEN_TIMEOUT).await
+}
+
 #[tauri::command]
 async fn open_map_popout(app: tauri::AppHandle, webview: tauri::Webview) -> Result<(), String> {
     let url = webview.url().map_err(|err| err.to_string())?;
     if !is_companion_origin(&url) {
         return Err("forbidden_origin".to_string());
     }
-    // WebviewWindowBuilder deadlocks in sync commands and event handlers on Windows.
-    tauri::async_runtime::spawn_blocking(move || show_or_open_map_popout(&app))
-        .await
-        .map_err(|err| err.to_string())?
+    // Queue window creation asynchronously on the main thread to avoid Windows
+    // WebView2 IPC deadlocks while still reporting failures and timing out cleanly.
+    run_popout_on_main_thread(app, show_or_open_map_popout).await
 }
 
 pub(crate) fn show_or_open_voice_popout(app: &tauri::AppHandle) -> Result<(), String> {
@@ -312,10 +337,9 @@ async fn open_voice_popout(app: tauri::AppHandle, webview: tauri::Webview) -> Re
     if !is_companion_origin(&url) {
         return Err("forbidden_origin".to_string());
     }
-    // Keep WebviewWindowBuilder off the Windows UI thread; return its failure to IPC.
-    tauri::async_runtime::spawn_blocking(move || show_or_open_voice_popout(&app))
-        .await
-        .map_err(|err| err.to_string())?
+    // Queue window creation asynchronously on the main thread to avoid Windows
+    // WebView2 IPC deadlocks while still reporting failures and timing out cleanly.
+    run_popout_on_main_thread(app, show_or_open_voice_popout).await
 }
 
 pub(crate) fn spawn_map_popout_from_tray(app: &tauri::AppHandle) {
@@ -724,6 +748,36 @@ mod tests {
             Err("window builder failed".to_string())
         });
         assert_eq!(result, Err("window builder failed".to_string()));
+    }
+
+    #[test]
+    fn popout_await_reports_timeout_and_closed_channel() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("runtime");
+
+        rt.block_on(async {
+            let (_tx, rx) = tokio::sync::oneshot::channel();
+            assert_eq!(
+                await_popout_result(rx, Duration::from_millis(20)).await,
+                Err("popout_timeout".to_string())
+            );
+
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            drop(tx);
+            assert_eq!(
+                await_popout_result(rx, Duration::from_secs(1)).await,
+                Err("popout_channel_closed".to_string())
+            );
+
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let _ = tx.send(Err("boom".to_string()));
+            assert_eq!(
+                await_popout_result(rx, Duration::from_secs(1)).await,
+                Err("boom".to_string())
+            );
+        });
     }
 
     #[test]
