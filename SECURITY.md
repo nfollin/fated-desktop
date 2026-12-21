@@ -1,21 +1,21 @@
 # Security Policy
 
-This document describes the security model, permission boundaries, and vulnerability reporting process for **The Fated** Windows desktop companion app (`nfollin/fated-desktop`, bundle ID `com.laserfate.thefated`), built with Tauri v2 and WebView2.
+This document describes the security model, permission boundaries, and vulnerability reporting process for **Fated Wilds** Windows desktop companion app (`nfollin/fated-desktop`, bundle ID `com.laserfate.thefated`), built with Tauri v2 and WebView2.
 
 ## Trust Boundary & Origin ACL
 
 - **Strict Companion Origin (`src-tauri/capabilities/fated-remote.json`, `src-tauri/src/security.rs`):**
-  - The main application window loads `https://fated.laserfate.com`.
-  - Tauri's `fated-remote` capability grants access to `core:event:default` and the three desktop commands (`set_ptt_config`, `set_voice_state`, `get_desktop_info`) **only** to window `main` when loaded from `https://fated.laserfate.com/*` (`local: false`).
-  - Every Rust command handler (`src-tauri/src/lib.rs`) also independently verifies `is_companion_origin(&url)`—requiring `https`, host `fated.laserfate.com`, default port (no explicit port), and no URL username/password—returning `forbidden_origin` on any mismatch.
+  - The main application window loads `https://fatedwilds.com`.
+  - Tauri's `fated-remote` capability grants access to `core:event:default` and the three desktop commands (`set_ptt_config`, `set_voice_state`, `get_desktop_info`) **only** to window `main` when loaded from `https://fatedwilds.com/*` (`local: false`).
+  - Every Rust command handler (`src-tauri/src/lib.rs`) also independently verifies `is_companion_origin(&url)`—requiring `https`, host `fatedwilds.com`, default port (no explicit port), and no URL username/password—returning `forbidden_origin` on any mismatch.
 - **Microphone & Hardware Permissions (`on_permission_request`):**
-  - Only `PermissionKind::Microphone` is allowed, and **only** when the webview's current origin satisfies `is_microphone_allowed(&url)` (`https://fated.laserfate.com`).
+  - Only `PermissionKind::Microphone` is allowed, and **only** when the webview's current origin satisfies `is_microphone_allowed(&url)` (`https://fatedwilds.com`).
   - All other permissions (camera, geolocation, notifications, etc.) and microphone requests from any other origin—including Steam OpenID pages—are denied.
 
 ## Navigation & External Link Handling
 
 - **`classify_navigation` (`src-tauri/src/security.rs`, `src-tauri/src/lib.rs`):**
-  - **Allowed in-app:** Only clean `https://` URLs with no embedded userinfo and no custom port on `fated.laserfate.com`, `steamcommunity.com`, or `login.steampowered.com` (for Steam OpenID sign-in).
+  - **Allowed in-app:** Only clean `https://` URLs with no embedded userinfo and no custom port on `fatedwilds.com`, `steamcommunity.com`, or `login.steampowered.com` (for Steam OpenID sign-in).
   - **Opened externally:** Any other clean `https://` link (such as Twitch or external community links) is intercepted in `on_navigation` and `on_new_window` and opened in your default system browser via `tauri-plugin-opener` (`open_js_links_on_click(false)`).
   - **Blocked outright:** Plaintext `http://` (including `localhost`/`127.0.0.1`), `file://`, `javascript:`, `data:`, `blob:`, `vbscript:`, `ftp://`, malformed URLs, and any URL containing `user:pass@` authority credentials are blocked.
 
@@ -43,7 +43,7 @@ This document describes the security model, permission boundaries, and vulnerabi
   - The overlay window (`overlay`) is a local static asset (`WebviewUrl::App("overlay.html")`) configured as `decorations(false)`, `transparent(true)`, `always_on_top(true)`, `skip_taskbar(true)`, `focused(false)`, and `set_ignore_cursor_events(true)` (plus CSS `pointer-events: none`) so it can never intercept mouse/keyboard input or steal game focus.
 - **Safe Rendering & Transient Notices:**
   - `overlay.html` updates text strictly via `textContent` and CSS classes (`NOT CONNECTED`, `NOT TALKING`, `TALKING`, `DEAFENED`)—never `innerHTML`, `outerHTML`, `insertAdjacentHTML`, or dynamic script evaluation.
-  - Transient in-game status/countdown notices (such as storage countdowns, vouchers, or voice-required warnings) use origin-checked IPC from `https://fated.laserfate.com`, strict payload validation (allowed notice type, character/length limits, control-character stripping, automatic expiration), and `textContent`-only DOM rendering.
+  - Transient in-game status/countdown notices (such as storage countdowns, vouchers, or voice-required warnings) use origin-checked IPC from `https://fatedwilds.com`, strict payload validation (allowed notice type, character/length limits, control-character stripping, automatic expiration), and `textContent`-only DOM rendering.
   - `set_overlay_notice` returns an error when the native event dispatch fails. A successful return means the event was accepted by Tauri's event dispatcher; there is no renderer acknowledgment, so it does not confirm that the overlay displayed the notice.
 
 ## Reporting a Vulnerability

@@ -224,5 +224,5 @@ jobs:
           if gh release view "$TAG" -R "$REPO" >/dev/null 2>&1; then
             gh release upload "$TAG" dist-release/* --clobber -R "$REPO"
           else
-            gh release create "$TAG" dist-release/* --target "$GITHUB_SHA" --title "The Fated $TAG" --generate-notes -R "$REPO"
+            gh release create "$TAG" dist-release/* --target "$GITHUB_SHA" --title "Fated Wilds $TAG" --generate-notes -R "$REPO"
           fi

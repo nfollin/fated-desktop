@@ -1,12 +1,12 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "fated-remote",
-  "description": "Capabilities locked strictly to The Fated companion origin",
+  "description": "Capabilities locked strictly to Fated Wilds companion origin",
   "local": false,
   "windows": ["main", "voice-popout"],
   "remote": {
     "urls": [
-      "https://fated.laserfate.com/*"
+      "https://fatedwilds.com/*"
     ]
   },
   "permissions": [
