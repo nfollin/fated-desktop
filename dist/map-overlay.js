@@ -12,6 +12,7 @@ const svgEl = document.getElementById('map-svg');
 const trailLayer = document.getElementById('map-trail');
 const landmarksLayer = document.getElementById('map-landmarks');
 const selfLayer = document.getElementById('map-self');
+const reducedMotionQuery = typeof window !== 'undefined' ? window.matchMedia?.('(prefers-reduced-motion: reduce)') : null;
 
 let landmarks = [];
 let mapZoom = 3.5;
@@ -21,6 +22,27 @@ let mapTrail = true;
 let currentState = { status: 'unavailable' };
 let trailSpecies = null;
 let trailPoints = [];
+
+// Persistent self-marker nodes updated via transform attributes (no DOM thrash).
+let selfNodes = null;
+let animFrame = 0;
+let lastFrameAt = 0;
+let hasDisplayedPose = false;
+let dispX = MAP_WIDTH / 2;
+let dispY = MAP_HEIGHT / 2;
+let dispZoom = 3.5;
+let dispHeading = null;
+let dispActorHeading = null;
+let targetX = MAP_WIDTH / 2;
+let targetY = MAP_HEIGHT / 2;
+let targetZoom = 3.5;
+let targetHeading = null;
+let targetActorHeading = null;
+let lastLandmarkCenterX = -Infinity;
+let lastLandmarkCenterY = -Infinity;
+let lastLandmarkSpan = -1;
+
+if (idleEl) idleEl.hidden = true;
 
 function svgNode(tag, attrs = {}) {
   const node = document.createElementNS(MAP_NS, tag);
@@ -35,6 +57,14 @@ function projectPoint(lat, lon) {
     x: MAP_WIDTH / 2 + lon / 1000,
     y: MAP_HEIGHT / 2 + lat / 1000,
   };
+}
+
+function shortestAngleDelta(fromDeg, toDeg) {
+  return ((((toDeg - fromDeg) % 360) + 540) % 360) - 180;
+}
+
+function normalizeDeg(deg) {
+  return ((deg % 360) + 360) % 360;
 }
 
 function formatKeyShort(key) {
@@ -73,8 +103,19 @@ function nearestLandmark(pt) {
   return best;
 }
 
-function renderLandmarks(pt, span, scale) {
+function renderLandmarks(pt, span, scale, force = false) {
   if (!landmarksLayer) return;
+  if (
+    !force &&
+    Math.abs(pt.x - lastLandmarkCenterX) < 1.5 &&
+    Math.abs(pt.y - lastLandmarkCenterY) < 1.5 &&
+    Math.abs(span - lastLandmarkSpan) < 2.0
+  ) {
+    return;
+  }
+  lastLandmarkCenterX = pt.x;
+  lastLandmarkCenterY = pt.y;
+  lastLandmarkSpan = span;
   landmarksLayer.replaceChildren();
   const half = span * 0.65;
   for (const lm of landmarks) {
@@ -114,72 +155,184 @@ function renderTrail() {
   trailLayer.append(line);
 }
 
-function renderSelf(pt, headingDeg, actorHeadingDeg, scale) {
-  if (!selfLayer) return;
-  selfLayer.replaceChildren();
-  const g = svgNode('g', { transform: `translate(${pt.x.toFixed(2)} ${pt.y.toFixed(2)})` });
-  const inner = svgNode('g', { transform: `scale(${scale.toFixed(4)})` });
+function ensureSelfNodes() {
+  if (selfNodes || !selfLayer) return selfNodes;
+  const root = svgNode('g');
+  const inner = svgNode('g');
+  const coneGroup = svgNode('g');
+  coneGroup.append(svgNode('path', {
+    d: 'M 0 0 L 32 -14 A 34 34 0 0 1 32 14 Z',
+    class: 'self-cone',
+  }));
+  const arrowGroup = svgNode('g');
+  arrowGroup.append(svgNode('path', {
+    d: 'M 9 -5.5 L 21 0 L 9 5.5 L 12 0 Z',
+    class: 'self-arrow',
+  }));
+  const halo = svgNode('circle', { r: 6.5, class: 'self-halo' });
+  const core = svgNode('circle', { r: 4.2, class: 'self-core' });
+  inner.append(coneGroup, arrowGroup, halo, core);
+  root.append(inner);
+  selfLayer.replaceChildren(root);
+  selfNodes = { root, inner, coneGroup, arrowGroup };
+  return selfNodes;
+}
+
+function renderSelf(x, y, headingDeg, actorHeadingDeg, scale) {
+  const nodes = ensureSelfNodes();
+  if (!nodes) return;
+  nodes.root.setAttribute('transform', `translate(${x.toFixed(2)} ${y.toFixed(2)})`);
+  nodes.inner.setAttribute('transform', `scale(${scale.toFixed(4)})`);
 
   if (typeof headingDeg === 'number' && Number.isFinite(headingDeg)) {
-    const coneGroup = svgNode('g', { transform: `rotate(${headingDeg.toFixed(1)})` });
-    coneGroup.append(svgNode('path', {
-      d: 'M 0 0 L 32 -14 A 34 34 0 0 1 32 14 Z',
-      class: 'self-cone',
-    }));
-    inner.append(coneGroup);
+    nodes.coneGroup.style.display = '';
+    nodes.coneGroup.setAttribute('transform', `rotate(${headingDeg.toFixed(1)})`);
+  } else {
+    nodes.coneGroup.style.display = 'none';
   }
 
   const arrowDeg = typeof actorHeadingDeg === 'number' && Number.isFinite(actorHeadingDeg)
     ? actorHeadingDeg
     : headingDeg;
   if (typeof arrowDeg === 'number' && Number.isFinite(arrowDeg)) {
-    const arrowGroup = svgNode('g', { transform: `rotate(${arrowDeg.toFixed(1)})` });
-    arrowGroup.append(svgNode('path', {
-      d: 'M 9 -5.5 L 21 0 L 9 5.5 L 12 0 Z',
-      class: 'self-arrow',
-    }));
-    inner.append(arrowGroup);
+    nodes.arrowGroup.style.display = '';
+    nodes.arrowGroup.setAttribute('transform', `rotate(${arrowDeg.toFixed(1)})`);
+  } else {
+    nodes.arrowGroup.style.display = 'none';
   }
-
-  inner.append(
-    svgNode('circle', { r: 6.5, class: 'self-halo' }),
-    svgNode('circle', { r: 4.2, class: 'self-core' }),
-  );
-  g.append(inner);
-  selfLayer.append(g);
 }
 
-function renderMap() {
-  const s = currentState;
-  const active = s && s.status === 'in_game' && Number.isFinite(s.lat) && Number.isFinite(s.lon);
-  if (idleEl) idleEl.hidden = Boolean(active);
-  if (cardEl) cardEl.hidden = !active;
-  if (!active || !svgEl) return;
-
-  const pt = projectPoint(s.lat, s.lon);
-  const clampedZoom = Math.max(1.5, Math.min(12, Number(mapZoom) || 3.5));
+function drawFrame(forceLandmarks = false) {
+  if (!svgEl) return;
+  const clampedZoom = Math.max(1.5, Math.min(12, dispZoom));
   const span = MAP_WIDTH / clampedZoom;
   const scale = span / VIEWPORT_PX;
-  const vx = pt.x - span / 2;
-  const vy = pt.y - span / 2;
+  const vx = dispX - span / 2;
+  const vy = dispY - span / 2;
   svgEl.setAttribute('viewBox', `${vx.toFixed(2)} ${vy.toFixed(2)} ${span.toFixed(2)} ${span.toFixed(2)}`);
+  renderLandmarks({ x: dispX, y: dispY }, span, scale, forceLandmarks);
+  renderSelf(dispX, dispY, dispHeading, dispActorHeading, scale);
+}
 
-  const headingDeg = typeof s.headingDeg === 'number' && Number.isFinite(s.headingDeg) ? s.headingDeg : null;
-  const actorHeadingDeg = typeof s.actorHeadingDeg === 'number' && Number.isFinite(s.actorHeadingDeg) ? s.actorHeadingDeg : null;
-  const dirLabel = cardinalFromYaw(headingDeg ?? actorHeadingDeg);
+function stopAnimLoop() {
+  if (animFrame) {
+    cancelAnimationFrame(animFrame);
+    animFrame = 0;
+  }
+}
+
+function snapToTarget() {
+  dispX = targetX;
+  dispY = targetY;
+  dispZoom = targetZoom;
+  dispHeading = targetHeading;
+  dispActorHeading = targetActorHeading;
+  hasDisplayedPose = true;
+}
+
+function hasConverged() {
+  const posDone = Math.abs(targetX - dispX) < 0.05 && Math.abs(targetY - dispY) < 0.05;
+  const zoomDone = Math.abs(targetZoom - dispZoom) < 0.005;
+  const headDone = targetHeading === null || dispHeading === null || Math.abs(shortestAngleDelta(dispHeading, targetHeading)) < 0.2;
+  const actorDone = targetActorHeading === null || dispActorHeading === null || Math.abs(shortestAngleDelta(dispActorHeading, targetActorHeading)) < 0.2;
+  return posDone && zoomDone && headDone && actorDone;
+}
+
+function stepAnimation(now) {
+  animFrame = 0;
+  const s = currentState;
+  const active = s && s.status === 'in_game' && Number.isFinite(s.lat) && Number.isFinite(s.lon);
+  if (!active) return;
+
+  const dt = Math.min(0.1, Math.max(0.001, (now - lastFrameAt) / 1000));
+  lastFrameAt = now;
+  const alpha = 1 - Math.exp(-14 * dt);
+
+  dispX += (targetX - dispX) * alpha;
+  dispY += (targetY - dispY) * alpha;
+  dispZoom += (targetZoom - dispZoom) * alpha;
+  if (targetHeading === null) {
+    dispHeading = null;
+  } else if (dispHeading === null) {
+    dispHeading = targetHeading;
+  } else {
+    dispHeading = normalizeDeg(dispHeading + shortestAngleDelta(dispHeading, targetHeading) * alpha);
+  }
+  if (targetActorHeading === null) {
+    dispActorHeading = null;
+  } else if (dispActorHeading === null) {
+    dispActorHeading = targetActorHeading;
+  } else {
+    dispActorHeading = normalizeDeg(dispActorHeading + shortestAngleDelta(dispActorHeading, targetActorHeading) * alpha);
+  }
+
+  if (hasConverged()) {
+    snapToTarget();
+    drawFrame(false);
+    return;
+  }
+
+  drawFrame(false);
+  animFrame = requestAnimationFrame(stepAnimation);
+}
+
+function scheduleAnimation() {
+  if (reducedMotionQuery?.matches || !hasDisplayedPose) {
+    stopAnimLoop();
+    snapToTarget();
+    drawFrame(false);
+    return;
+  }
+  if (hasConverged()) {
+    stopAnimLoop();
+    snapToTarget();
+    drawFrame(false);
+    return;
+  }
+  if (!animFrame) {
+    lastFrameAt = performance.now();
+    animFrame = requestAnimationFrame(stepAnimation);
+  }
+}
+
+function renderMap(forceLandmarks = false) {
+  const s = currentState;
+  const active = s && s.status === 'in_game' && Number.isFinite(s.lat) && Number.isFinite(s.lon);
+  // Never flash "MAP · NOT IN GAME" clutter when unspawned or cloaked.
+  if (idleEl) idleEl.hidden = true;
+  if (cardEl) cardEl.hidden = !active;
+  if (!active || !svgEl) {
+    stopAnimLoop();
+    hasDisplayedPose = false;
+    return;
+  }
+
+  const pt = projectPoint(s.lat, s.lon);
+  targetX = pt.x;
+  targetY = pt.y;
+  targetZoom = Math.max(1.5, Math.min(12, Number(mapZoom) || 3.5));
+  targetHeading = typeof s.headingDeg === 'number' && Number.isFinite(s.headingDeg) ? s.headingDeg : null;
+  targetActorHeading = typeof s.actorHeadingDeg === 'number' && Number.isFinite(s.actorHeadingDeg) ? s.actorHeadingDeg : null;
+
+  const dirLabel = cardinalFromYaw(targetHeading ?? targetActorHeading);
   const near = nearestLandmark(pt);
   if (locEl) {
     const baseName = near ? near.name : (s.species || 'Gateway');
     locEl.textContent = dirLabel ? `${baseName} · ${dirLabel}` : baseName;
   }
   if (metaEl) {
-    const zoomStr = `${clampedZoom.toFixed(2).replace(/\.?0+$/, '')}×`;
+    const zoomStr = `${targetZoom.toFixed(2).replace(/\.?0+$/, '')}×`;
     metaEl.textContent = `${zoomStr} [${formatKeyShort(zoomOutKey)} / ${formatKeyShort(zoomInKey)}]`;
   }
 
   renderTrail();
-  renderLandmarks(pt, span, scale);
-  renderSelf(pt, headingDeg, actorHeadingDeg, scale);
+  if (!hasDisplayedPose || forceLandmarks || reducedMotionQuery?.matches) {
+    stopAnimLoop();
+    snapToTarget();
+    drawFrame(forceLandmarks);
+    return;
+  }
+  scheduleAnimation();
 }
 
 function applyMapState(next) {
@@ -194,6 +347,7 @@ function applyMapState(next) {
   const pt = projectPoint(next.lat, next.lon);
   if (next.species && trailSpecies && next.species !== trailSpecies) {
     trailPoints = [];
+    hasDisplayedPose = false;
   }
   if (next.species) trailSpecies = next.species;
   const prev = trailPoints[trailPoints.length - 1];
@@ -234,7 +388,7 @@ async function loadLandmarks() {
         const pt = projectPoint(lm.lat, lm.lon);
         return { name: lm.name, category: lm.category || 'region', x: pt.x, y: pt.y };
       });
-    renderMap();
+    renderMap(true);
   } catch {
     // Optional landmark labels fail cleanly if asset unavailable.
   }
