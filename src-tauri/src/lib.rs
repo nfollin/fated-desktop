@@ -368,8 +368,13 @@ fn set_overlay_map_state(
         return Err("forbidden_origin".to_string());
     }
     let clean = sanitize_map_state(state);
+    let was_in_game = tray.current_map_state().status == "in_game";
+    let now_in_game = clean.status == "in_game";
     tray.set_map_state(&clean);
     let _ = app.emit_to("map-overlay", "map-overlay-state", &clean);
+    if was_in_game != now_in_game {
+        tray::apply_overlay_prefs(&app, &tray.current_prefs());
+    }
     Ok(())
 }
 
@@ -537,7 +542,11 @@ pub(crate) fn create_main_window(app: &tauri::AppHandle) -> tauri::Result<tauri:
                 if !in_companion {
                     let app = webview.app_handle();
                     if let Some(tray) = app.try_state::<TrayState>() {
+                        let was_in_game = tray.current_map_state().status == "in_game";
                         tray.set_map_state(&OverlayMapStatePayload::default());
+                        if was_in_game {
+                            tray::apply_overlay_prefs(app, &tray.current_prefs());
+                        }
                     }
                     let _ = app.emit_to(
                         "overlay",

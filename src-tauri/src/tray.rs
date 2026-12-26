@@ -93,6 +93,7 @@ pub struct OverlayPrefs {
     pub notices: bool,
     pub map: bool,
     pub map_trail: bool,
+    pub broadcast_cloak: bool,
     pub corner: String,
     pub map_zoom: f64,
     pub zoom_in_key: String,
@@ -112,6 +113,7 @@ impl Default for OverlayPrefs {
             notices: true,
             map: true,
             map_trail: true,
+            broadcast_cloak: false,
             corner: "top-left".to_string(),
             map_zoom: 3.5,
             zoom_in_key: "Equal".to_string(),
@@ -120,7 +122,7 @@ impl Default for OverlayPrefs {
             forensics_key: "F8".to_string(),
             pickup_body_key: None,
             message_delivery: "auto".to_string(),
-            close_behavior: "exit".to_string(),
+            close_behavior: "tray".to_string(),
         }
     }
 }
@@ -167,7 +169,7 @@ impl OverlayPrefs {
             self.message_delivery = "auto".to_string();
         }
         if !matches!(self.close_behavior.as_str(), "tray" | "exit") {
-            self.close_behavior = "exit".to_string();
+            self.close_behavior = "tray".to_string();
         }
         self
     }
@@ -398,7 +400,10 @@ pub fn effective_overlay_visibility(prefs: &OverlayPrefs, game_open: bool) -> (b
     if !game_open || !prefs.visible {
         return (false, false);
     }
-    (prefs.voice_status || prefs.notices, prefs.map)
+    (
+        prefs.voice_status || prefs.notices,
+        prefs.map && !prefs.broadcast_cloak,
+    )
 }
 
 pub fn overlay_available(
@@ -499,11 +504,15 @@ fn try_apply_overlay_prefs(app: &AppHandle, prefs: &OverlayPrefs) -> Result<(), 
         "overlay_config_dispatch_failed",
     )?;
 
+    let has_live_map = app
+        .try_state::<TrayState>()
+        .map(|t| t.current_map_state().status == "in_game")
+        .unwrap_or(false);
     let map_overlay = app
         .get_webview_window("map-overlay")
         .ok_or_else(|| "map_overlay_window_unavailable".to_string())?;
     native_result(
-        if map_visible {
+        if map_visible && has_live_map {
             map_overlay.show()
         } else {
             map_overlay.hide()
@@ -565,6 +574,7 @@ pub struct TrayState {
     voice_status_item: CheckMenuItem<tauri::Wry>,
     notices_item: CheckMenuItem<tauri::Wry>,
     map_item: CheckMenuItem<tauri::Wry>,
+    broadcast_cloak_item: CheckMenuItem<tauri::Wry>,
     corner_items: [(&'static str, CheckMenuItem<tauri::Wry>); 4],
     close_behavior_items: [(&'static str, CheckMenuItem<tauri::Wry>); 2],
     update_item: MenuItem<tauri::Wry>,
@@ -737,6 +747,7 @@ impl TrayState {
         let _ = self.voice_status_item.set_checked(prefs.voice_status);
         let _ = self.notices_item.set_checked(prefs.notices);
         let _ = self.map_item.set_checked(prefs.map);
+        let _ = self.broadcast_cloak_item.set_checked(prefs.broadcast_cloak);
         for (id, item) in &self.corner_items {
             let _ = item.set_checked(*id == prefs.corner);
         }
@@ -797,6 +808,7 @@ impl TrayState {
             "voice_status" => next.voice_status = !next.voice_status,
             "notices" => next.notices = !next.notices,
             "map" => next.map = !next.map,
+            "broadcast_cloak" => next.broadcast_cloak = !next.broadcast_cloak,
             _ => return,
         }
         let _ = self.set_prefs(app, next, true);
@@ -877,11 +889,24 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayState> {
         initial_prefs.map,
         None::<&str>,
     )?;
+    let broadcast_cloak_item = CheckMenuItem::with_id(
+        app,
+        "overlay_broadcast_cloak",
+        "Broadcast Cloak (Hide Map)",
+        true,
+        initial_prefs.broadcast_cloak,
+        None::<&str>,
+    )?;
     let elements_menu = Submenu::with_items(
         app,
         "Overlay Elements",
         true,
-        &[&voice_status_item, &notices_item, &map_item],
+        &[
+            &voice_status_item,
+            &notices_item,
+            &map_item,
+            &broadcast_cloak_item,
+        ],
     )?;
     let corner_tl = CheckMenuItem::with_id(
         app,
@@ -1025,6 +1050,11 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayState> {
                     tray.toggle_element(app, "map");
                 }
             }
+            "overlay_broadcast_cloak" => {
+                if let Some(tray) = app.try_state::<TrayState>() {
+                    tray.toggle_element(app, "broadcast_cloak");
+                }
+            }
             "corner_top_left" => {
                 if let Some(tray) = app.try_state::<TrayState>() {
                     tray.set_overlay_corner(app, "top-left");
@@ -1106,6 +1136,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayState> {
         voice_status_item,
         notices_item,
         map_item,
+        broadcast_cloak_item,
         corner_items: [
             ("top-left", corner_tl),
             ("top-right", corner_tr),
@@ -1133,6 +1164,7 @@ mod tests {
         assert!(sanitized.notices);
         assert!(sanitized.map);
         assert!(sanitized.map_trail);
+        assert!(!sanitized.broadcast_cloak);
         assert_eq!(sanitized.corner, "top-right");
         assert_eq!(sanitized.map_zoom, 3.5);
         assert_eq!(sanitized.zoom_in_key, "Equal");
@@ -1140,7 +1172,7 @@ mod tests {
         assert_eq!(sanitized.call_match_key, "F7");
         assert_eq!(sanitized.forensics_key, "F8");
         assert_eq!(sanitized.message_delivery, "auto");
-        assert_eq!(sanitized.close_behavior, "exit");
+        assert_eq!(sanitized.close_behavior, "tray");
 
         let invalid = OverlayPrefs {
             visible: true,
@@ -1148,6 +1180,7 @@ mod tests {
             notices: false,
             map: true,
             map_trail: false,
+            broadcast_cloak: false,
             corner: "center".into(),
             map_zoom: 999.0,
             zoom_in_key: "Enter".into(),
@@ -1167,7 +1200,7 @@ mod tests {
         assert_eq!(invalid.forensics_key, "F8");
         assert_eq!(invalid.pickup_body_key, None);
         assert_eq!(invalid.message_delivery, "auto");
-        assert_eq!(invalid.close_behavior, "exit");
+        assert_eq!(invalid.close_behavior, "tray");
 
         let exit_pref = OverlayPrefs {
             close_behavior: "exit".into(),
@@ -1678,6 +1711,18 @@ mod tests {
         };
         assert_eq!(
             effective_overlay_visibility(&all_elements_off, true),
+            (false, false)
+        );
+
+        let cloaked = OverlayPrefs {
+            visible: true,
+            map: true,
+            broadcast_cloak: true,
+            ..OverlayPrefs::default()
+        };
+        assert_eq!(effective_overlay_visibility(&cloaked, true), (true, false));
+        assert_eq!(
+            effective_overlay_visibility(&cloaked, false),
             (false, false)
         );
     }

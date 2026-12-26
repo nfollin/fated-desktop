@@ -3,8 +3,11 @@ const hud = document.getElementById('hud');
 const label = document.getElementById('label');
 const updateBadge = document.getElementById('update-badge');
 const noticeEl = document.getElementById('notice');
+const noticeTextEl = document.getElementById('notice-text') || noticeEl;
+const noticeProgressEl = document.getElementById('notice-progress');
 let noticeClearTimer = null;
 let noticeTickTimer = null;
+let noticeRafId = 0;
 let noticesEnabled = true;
 
 function applyState(s) {
@@ -36,9 +39,15 @@ function clearNotice() {
     clearInterval(noticeTickTimer);
     noticeTickTimer = null;
   }
+  if (noticeRafId) {
+    cancelAnimationFrame(noticeRafId);
+    noticeRafId = 0;
+  }
   if (!noticeEl) return;
+  noticeEl.classList.remove('is-visible');
   noticeEl.hidden = true;
-  noticeEl.textContent = '';
+  if (noticeTextEl) noticeTextEl.textContent = '';
+  if (noticeProgressEl) noticeProgressEl.style.transform = 'scaleX(0)';
   noticeEl.className = 'notice';
 }
 
@@ -52,25 +61,47 @@ function applyNotice(n) {
   const ttl = Number.isFinite(n.expires_in_ms)
     ? Math.max(0, Math.min(65000, n.expires_in_ms))
     : 15000;
+  const startedAt = performance.now();
+  const deadlineMs = startedAt + ttl;
 
   const countdownMatch = typeof n.text === 'string'
     ? n.text.match(/^(.*?\()(\d+)s(\).*)$/)
     : null;
   if (countdownMatch && ttl > 1000) {
-    const [, prefix, rawSecs, suffix] = countdownMatch;
-    const deadline = Date.now() + Number(rawSecs) * 1000;
+    const [, prefix, , suffix] = countdownMatch;
     const renderTick = () => {
-      const secs = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
-      noticeEl.textContent = `${prefix}${secs}s${suffix}`;
+      const secs = Math.max(0, Math.ceil((deadlineMs - performance.now()) / 1000));
+      if (noticeTextEl) noticeTextEl.textContent = `${prefix}${secs}s${suffix}`;
       if (secs === 0 && noticeTickTimer) {
         clearInterval(noticeTickTimer);
         noticeTickTimer = null;
       }
     };
     renderTick();
-    noticeTickTimer = setInterval(renderTick, 500);
+    noticeTickTimer = setInterval(renderTick, 250);
+  } else if (noticeTextEl) {
+    noticeTextEl.textContent = n.text;
+  }
+
+  if (noticeProgressEl) {
+    if (ttl > 0) {
+      noticeProgressEl.style.transition = 'none';
+      noticeProgressEl.style.transform = 'scaleX(1)';
+      noticeRafId = requestAnimationFrame(() => {
+        noticeEl.classList.add('is-visible');
+        noticeProgressEl.style.transition = `transform ${ttl}ms linear`;
+        noticeProgressEl.style.transform = 'scaleX(0)';
+        noticeRafId = 0;
+      });
+    } else {
+      noticeProgressEl.style.transform = 'scaleX(0)';
+      noticeRafId = requestAnimationFrame(() => {
+        noticeEl.classList.add('is-visible');
+        noticeRafId = 0;
+      });
+    }
   } else {
-    noticeEl.textContent = n.text;
+    noticeEl.classList.add('is-visible');
   }
 
   if (ttl > 0) {
