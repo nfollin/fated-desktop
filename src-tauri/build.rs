@@ -13,6 +13,11 @@ fn main() {
             "set_overlay_update_state",
             "install_desktop_update",
             "get_desktop_info",
+            "get_windows_audio_state",
+            "start_audio_troubleshooter_probe",
+            "stop_audio_troubleshooter_probe",
+            "apply_windows_mic_remediation",
+            "open_windows_sound_settings",
         ]),
     );
     tauri_build::try_build(attributes).expect("failed to run tauri-build");

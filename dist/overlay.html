@@ -76,7 +76,8 @@
       transform: translateY(0);
     }
     .notice[hidden] { display: none; }
-    .notice.voice-required { border-left-color: #e04848; }
+    .notice.voice-required,
+    .notice.mic-warning { border-left-color: #e04848; }
     .notice.storage-countdown { border-left-color: #f29d4b; }
     .notice.storage-voucher { border-left-color: #38c172; }
     .notice-progress {
@@ -89,7 +90,8 @@
       transform-origin: left center;
       transform: scaleX(0);
     }
-    .notice.voice-required .notice-progress { background: rgba(224, 72, 72, 0.85); }
+    .notice.voice-required .notice-progress,
+    .notice.mic-warning .notice-progress { background: rgba(224, 72, 72, 0.85); }
     .notice.storage-voucher .notice-progress { background: rgba(56, 193, 114, 0.85); }
     @media (prefers-reduced-motion: reduce) {
       .notice {

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-start-audio-troubleshooter-probe"
+description = "Enables the start_audio_troubleshooter_probe command without any pre-configured scope."
+commands.allow = ["start_audio_troubleshooter_probe"]
+
+[[permission]]
+identifier = "deny-start-audio-troubleshooter-probe"
+description = "Denies the start_audio_troubleshooter_probe command without any pre-configured scope."
+commands.deny = ["start_audio_troubleshooter_probe"]

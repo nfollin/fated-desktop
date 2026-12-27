@@ -37,13 +37,21 @@ This document describes the security model, permission boundaries, and vulnerabi
 - **No Game File or Memory Modification:**
   - `fated-desktop` never opens The Isle with read/write memory rights (`PROCESS_VM_READ` / `PROCESS_VM_WRITE`), never injects DLLs, never hooks graphics APIs, and never reads or modifies The Isle's files, saves, or Easy Anti-Cheat protected binaries.
 
+## Windows Audio Troubleshooter (`src-tauri/src/audio_diag.rs`)
+
+- **Origin-Checked WASAPI Metadata & Bounded Signal Probes:**
+  - `get_windows_audio_state`, `start_audio_troubleshooter_probe`, `stop_audio_troubleshooter_probe`, `apply_windows_mic_remediation`, and `open_windows_sound_settings` are gated to `main` and `voice-popout` on `https://fatedwilds.com` via `fated-remote` capabilities and explicit `is_companion_origin` checks.
+  - Raw Windows endpoint GUIDs stay inside process memory; the companion page receives opaque per-process tokens (`ep_0`, `ep_1`, …) and sanitized device labels.
+  - Parallel shared-mode capture probes (`AUDCLNT_SHAREMODE_SHARED | AUDCLNT_STREAMFLAGS_NOPERSIST`) run only on demand with a hard `15 s` maximum lease (and stop immediately on `/voice` navigation or popout close). PCM frames are discarded in memory after computing 100 ms scalar level/band summaries; per-process audio sessions (`IAudioSessionEnumerator`) are never inspected.
+  - `open_windows_sound_settings` accepts only a closed Rust enum (`sound` or `microphone_privacy`) mapping to static `ms-settings:sound` or `ms-settings:privacy-microphone` URIs without relaxing `classify_navigation`'s `https://` web navigation block.
+
 ## Transparent Click-Through Voice Overlay (`dist/overlay.html`)
 
 - **Isolated Local HUD Window:**
   - The overlay window (`overlay`) is a local static asset (`WebviewUrl::App("overlay.html")`) configured as `decorations(false)`, `transparent(true)`, `always_on_top(true)`, `skip_taskbar(true)`, `focused(false)`, and `set_ignore_cursor_events(true)` (plus CSS `pointer-events: none`) so it can never intercept mouse/keyboard input or steal game focus.
 - **Safe Rendering & Transient Notices:**
   - `overlay.html` updates text strictly via `textContent` and CSS classes (`NOT CONNECTED`, `NOT TALKING`, `TALKING`, `DEAFENED`)—never `innerHTML`, `outerHTML`, `insertAdjacentHTML`, or dynamic script evaluation.
-  - Transient in-game status/countdown notices (such as storage countdowns, vouchers, or voice-required warnings) use origin-checked IPC from `https://fatedwilds.com`, strict payload validation (allowed notice type, character/length limits, control-character stripping, automatic expiration), and `textContent`-only DOM rendering.
+  - Transient in-game status/countdown notices (such as storage countdowns, vouchers, voice-required warnings, or muted/silent-mic warnings) use origin-checked IPC from `https://fatedwilds.com`, strict payload validation (allowed notice type, character/length limits, control-character stripping, automatic expiration), and `textContent`-only DOM rendering.
   - `set_overlay_notice` returns an error when the native event dispatch fails. A successful return means the event was accepted by Tauri's event dispatcher; there is no renderer acknowledgment, so it does not confirm that the overlay displayed the notice.
 
 ## Reporting a Vulnerability

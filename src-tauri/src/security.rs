@@ -53,7 +53,12 @@ pub const OVERLAY_NOTICE_MAX_CHARS: usize = 160;
 pub fn is_allowed_overlay_notice_kind(kind: &str) -> bool {
     matches!(
         kind,
-        "clear" | "storage-countdown" | "storage-voucher" | "voice-required" | "info"
+        "clear"
+            | "storage-countdown"
+            | "storage-voucher"
+            | "voice-required"
+            | "mic-warning"
+            | "info"
     )
 }
 
@@ -279,6 +284,7 @@ mod tests {
             "storage-countdown",
             "storage-voucher",
             "voice-required",
+            "mic-warning",
             "info",
         ] {
             assert!(is_allowed_overlay_notice_kind(allowed));

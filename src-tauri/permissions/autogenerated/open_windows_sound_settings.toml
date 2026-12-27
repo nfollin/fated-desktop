@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-open-windows-sound-settings"
+description = "Enables the open_windows_sound_settings command without any pre-configured scope."
+commands.allow = ["open_windows_sound_settings"]
+
+[[permission]]
+identifier = "deny-open-windows-sound-settings"
+description = "Denies the open_windows_sound_settings command without any pre-configured scope."
+commands.deny = ["open_windows_sound_settings"]

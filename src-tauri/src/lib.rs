@@ -1,8 +1,13 @@
+mod audio_diag;
 mod ptt;
 mod security;
 mod tray;
 mod updater;
 
+use audio_diag::{
+    AudioDiagController, WindowsAudioState, WindowsMicRemediationRequest,
+    WindowsMicRemediationResult, WindowsSoundSettingsTarget,
+};
 use ptt::{PickupBodyHotkeyStatus, PttConfig, PttController, SUPPORTED_PTT_KEYS};
 use security::{
     classify_navigation, is_allowed_overlay_notice_kind, is_companion_origin,
@@ -41,6 +46,7 @@ pub struct DesktopInfo {
     pub encounter_hotkeys_supported: bool,
     pub pickup_body_hotkey_supported: bool,
     pub pt_carry_actions_supported: bool,
+    pub audio_troubleshooter_supported: bool,
     pub pickup_body_hotkey: PickupBodyHotkeyStatus,
 }
 
@@ -403,6 +409,7 @@ fn get_desktop_info(
         encounter_hotkeys_supported: cfg!(windows),
         pickup_body_hotkey_supported: cfg!(windows),
         pt_carry_actions_supported: cfg!(windows),
+        audio_troubleshooter_supported: cfg!(windows),
         pickup_body_hotkey,
         overlay_available: tray::overlay_available(
             &prefs,
@@ -410,6 +417,71 @@ fn get_desktop_info(
             window_visible,
         ),
     })
+}
+
+#[tauri::command]
+fn get_windows_audio_state(
+    webview: tauri::Webview,
+    audio_diag: tauri::State<'_, AudioDiagController>,
+) -> Result<WindowsAudioState, String> {
+    let url = webview.url().map_err(|err| err.to_string())?;
+    if !is_companion_origin(&url) {
+        return Err("forbidden_origin".to_string());
+    }
+    Ok(audio_diag.get_state())
+}
+
+#[tauri::command]
+fn start_audio_troubleshooter_probe(
+    webview: tauri::Webview,
+    audio_diag: tauri::State<'_, AudioDiagController>,
+    duration_ms: Option<u64>,
+) -> Result<u64, String> {
+    let url = webview.url().map_err(|err| err.to_string())?;
+    if !is_companion_origin(&url) {
+        return Err("forbidden_origin".to_string());
+    }
+    audio_diag.start_probe(duration_ms.unwrap_or(15_000))
+}
+
+#[tauri::command]
+fn stop_audio_troubleshooter_probe(
+    webview: tauri::Webview,
+    audio_diag: tauri::State<'_, AudioDiagController>,
+) -> Result<(), String> {
+    let url = webview.url().map_err(|err| err.to_string())?;
+    if !is_companion_origin(&url) {
+        return Err("forbidden_origin".to_string());
+    }
+    audio_diag.stop_probe();
+    Ok(())
+}
+
+#[tauri::command]
+fn apply_windows_mic_remediation(
+    app: tauri::AppHandle,
+    webview: tauri::Webview,
+    audio_diag: tauri::State<'_, AudioDiagController>,
+    request: WindowsMicRemediationRequest,
+) -> Result<WindowsMicRemediationResult, String> {
+    let url = webview.url().map_err(|err| err.to_string())?;
+    if !is_companion_origin(&url) {
+        return Err("forbidden_origin".to_string());
+    }
+    audio_diag.apply_remediation(&app, request)
+}
+
+#[tauri::command]
+fn open_windows_sound_settings(
+    webview: tauri::Webview,
+    audio_diag: tauri::State<'_, AudioDiagController>,
+    target: WindowsSoundSettingsTarget,
+) -> Result<(), String> {
+    let url = webview.url().map_err(|err| err.to_string())?;
+    if !is_companion_origin(&url) {
+        return Err("forbidden_origin".to_string());
+    }
+    audio_diag.open_sound_settings(target)
 }
 
 #[tauri::command]
@@ -530,6 +602,9 @@ pub(crate) fn create_main_window(app: &tauri::AppHandle) -> tauri::Result<tauri:
                     if let Some(ptt) = app.try_state::<PttController>() {
                         ptt.disarm(app);
                     }
+                    if let Some(audio_diag) = app.try_state::<AudioDiagController>() {
+                        audio_diag.stop_probe();
+                    }
                     if let Some(tray) = app.try_state::<TrayState>() {
                         tray.set_voice_state(&VoiceStatePayload::default());
                     }
@@ -590,7 +665,12 @@ pub fn run() {
             check_desktop_update,
             set_overlay_update_state,
             install_desktop_update,
-            get_desktop_info
+            get_desktop_info,
+            get_windows_audio_state,
+            start_audio_troubleshooter_probe,
+            stop_audio_troubleshooter_probe,
+            apply_windows_mic_remediation,
+            open_windows_sound_settings
         ])
         .setup(|app| {
             let tray_state = setup_tray(app.handle())?;
@@ -599,6 +679,9 @@ pub fn run() {
 
             let ptt_controller = PttController::spawn(app.handle().clone());
             app.manage(ptt_controller);
+
+            let audio_diag_controller = AudioDiagController::spawn(app.handle().clone());
+            app.manage(audio_diag_controller);
 
             if let Ok(overlay) = WebviewWindowBuilder::new(
                 app,
@@ -677,6 +760,19 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            if window.label() == "voice-popout" && matches!(event, WindowEvent::Destroyed) {
+                let app = window.app_handle();
+                let main_on_voice = app
+                    .get_webview_window("main")
+                    .and_then(|w| w.url().ok())
+                    .is_some_and(|u| is_companion_origin(&u) && u.path() == "/voice");
+                if !main_on_voice {
+                    if let Some(audio_diag) = app.try_state::<AudioDiagController>() {
+                        audio_diag.stop_probe();
+                    }
+                }
+                return;
+            }
             if window.label() != "main" {
                 return;
             }
@@ -799,6 +895,7 @@ mod tests {
             encounter_hotkeys_supported: cfg!(windows),
             pickup_body_hotkey_supported: cfg!(windows),
             pt_carry_actions_supported: cfg!(windows),
+            audio_troubleshooter_supported: cfg!(windows),
             pickup_body_hotkey: PickupBodyHotkeyStatus::default(),
         })
         .expect("desktop info should serialize");
@@ -815,6 +912,11 @@ mod tests {
             value["ptCarryActionsSupported"],
             serde_json::Value::Bool(cfg!(windows))
         );
+        assert_eq!(
+            value["audioTroubleshooterSupported"],
+            serde_json::Value::Bool(cfg!(windows))
+        );
+        assert!(value.get("audio_troubleshooter_supported").is_none());
         assert!(value.get("pt_carry_actions_supported").is_none());
         assert!(value.get("pickup_body_hotkey_supported").is_none());
         assert_eq!(value["pickupBodyHotkey"]["enabled"], false);

@@ -22,6 +22,11 @@
     "allow-check-desktop-update",
     "allow-set-overlay-update-state",
     "allow-install-desktop-update",
-    "allow-get-desktop-info"
+    "allow-get-desktop-info",
+    "allow-get-windows-audio-state",
+    "allow-start-audio-troubleshooter-probe",
+    "allow-stop-audio-troubleshooter-probe",
+    "allow-apply-windows-mic-remediation",
+    "allow-open-windows-sound-settings"
   ]
 }
