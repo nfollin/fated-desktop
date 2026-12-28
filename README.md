@@ -163,7 +163,7 @@ Overlays automatically show when *The Isle* (`TheIsleClient-Win64-Shipping.exe`)
 | **Top-Right Mini-Map** | Enabled | Shows the Gateway mini-map, nearest landmark, heading cone, and zoom level |
 | **Mini-Map Trail** | Enabled | Draws a short breadcrumb trail behind your dinosaur on the mini-map (resets on species change) |
 | **Broadcast Cloak** | Disabled | Hides the live mini-map and location overlays while streaming (*Account settings*) |
-| **Pteranodon Pickup** | Off (Q suggested) | Enable the shortcut in **Account**. Press it once as a Pteranodon to pick up a nearby eligible baby, then press G once to drop it while *The Isle* is focused |
+| **Pteranodon Pickup** | Off (Q suggested) | Enable the shortcut in **Account**. Keep *The Isle* focused with the companion running in the background. Press the pickup key once near an eligible baby and G once to drop it |
 | **Voice Overlay Corner** | `Top Left` | Positions the Voice & Notices HUD (`Top Left`, `Top Right`, `Bottom Left`, `Bottom Right`; stacks cleanly above the mini-map when set to `Top Right`) |
 | **Mini-Map Zoom In / Out** | `=` / `-` | Steps mini-map zoom across `1.5×`, `2.25×`, `3.5×` *(default)*, `5×`, `7.5×`, and `11×` while *The Isle* is focused (`Numpad +` / `Numpad -` also work with default `=` / `-` bindings) |
 

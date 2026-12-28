@@ -34,6 +34,7 @@ This document describes the security model, permission boundaries, and vulnerabi
   - `get_desktop_info` exposes support, configured/armed/focus state, process-local capture and dispatch counts, and one fixed error code. These counters are not uploaded as telemetry and do not include key history or identities.
 - **Process Focus Check (`game_only` mode):**
   - When "Only when The Isle is focused" is enabled, `is_the_isle_foreground()` inspects the foreground window's PID via `GetForegroundWindow`, `GetWindowThreadProcessId`, `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, ...)`, and `QueryFullProcessImageNameW` strictly to match the executable basename `TheIsleClient-Win64-Shipping.exe` (case-insensitively).
+  - The watcher reuses that result only while the foreground window and PID still match and `GetExitCodeProcess` reports an active process. A missing foreground, failed image lookup or unavailable process never enables a shortcut. The watcher drops the handle when idle.
 - **No Game File or Memory Modification:**
   - `fated-desktop` never opens The Isle with read/write memory rights (`PROCESS_VM_READ` / `PROCESS_VM_WRITE`), never injects DLLs, never hooks graphics APIs, and never reads or modifies The Isle's files, saves, or Easy Anti-Cheat protected binaries.
 
