@@ -162,10 +162,13 @@ Overlays automatically show when *The Isle* (`TheIsleClient-Win64-Shipping.exe`)
 | **Action Notices** | Enabled | Shows live-ticking storage countdowns, voucher codes, and voice warnings |
 | **Top-Right Mini-Map** | Enabled | Shows the Gateway mini-map, nearest landmark, heading cone, and zoom level |
 | **Mini-Map Trail** | Enabled | Draws a short breadcrumb trail behind your dinosaur on the mini-map (resets on species change) |
+| **Call-Match / Forensics** | `F7` / `F8` | Set the keys in Account. Both work with the companion in the background and the overlay hidden while The Isle has focus. |
 | **Broadcast Cloak** | Disabled | Hides the live mini-map and location overlays while streaming (*Account settings*) |
 | **Pteranodon Pickup** | Off (Q suggested) | Enable the shortcut in **Account**. Keep *The Isle* focused with the companion running in the background. Press the pickup key once near an eligible baby and G once to drop it |
 | **Voice Overlay Corner** | `Top Left` | Positions the Voice & Notices HUD (`Top Left`, `Top Right`, `Bottom Left`, `Bottom Right`; stacks cleanly above the mini-map when set to `Top Right`) |
 | **Mini-Map Zoom In / Out** | `=` / `-` | Steps mini-map zoom across `1.5×`, `2.25×`, `3.5×` *(default)*, `5×`, `7.5×`, and `11×` while *The Isle* is focused (`Numpad +` / `Numpad -` also work with default `=` / `-` bindings) |
+
+After switching back to The Isle, release any held gameplay shortcut and press it again. The companion checks game focus on each input cycle, independently of the overlay refresh. Map zoom requires the mini-map to be enabled and Broadcast Cloak off. Push-to-talk follows your voice settings.
 
 ### 3. System Tray Controls
 
