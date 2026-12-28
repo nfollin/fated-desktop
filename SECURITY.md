@@ -22,7 +22,8 @@ This document describes the security model, permission boundaries, and vulnerabi
 ## Keyboard Polling & Game Isolation (`src-tauri/src/ptt.rs`)
 
 - **Minimal Key Watching:**
-  - Navigating away from `/voice` immediately disarms PTT (`on_page_load`) and resets tray voice state. The watcher sleeps when PTT, map zoom, and encounter shortcuts are all inactive.
+  - Navigating away from `/voice` immediately disarms PTT (`on_page_load`) and resets tray voice state. The watcher sleeps when all shortcuts are inactive.
+  - While joined and The Isle has focus, F9 and Shift+R can send a single empty `desktop-quick-report` event to the connected, origin-checked Voice window. Active game bindings take priority.
   - While armed, PTT reads only the configured virtual-key/modifier combo (every 10 ms), using an `awaiting_release_before_arm` guard so holding a key while arming cannot latch the mic open. The same loop checks map zoom and encounter bindings only while those features are active.
   - It never installs a global keyboard hook (`SetWindowsHookEx`), never logs or buffers arbitrary keystrokes, and emits only a boolean `{ pressed }` state to the companion page while PTT is armed.
 - **Encounter Shortcuts:**
