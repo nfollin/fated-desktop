@@ -147,7 +147,8 @@ Remove-Item -Recurse -Force "$env:LOCALAPPDATA\com.laserfate.thefated"
 1. Open **Fated Wilds** and select **Sign in with Steam**. Authentication happens directly on Valve's `steamcommunity.com` / `login.steampowered.com` OpenID 2.0 pages—your Steam password and Steam Guard codes are never visible to Fated Wilds.
 2. Go to **Voice** (`/voice`), pick your input microphone and output device, verify your mic level meter, and connect to voice.
 3. Select **Push to Talk**, click the keybind button, and press any supported key, mouse button (`Mouse 4` / `Mouse 5`), or `Ctrl` / `Shift` / `Alt` combination.
-4. *(Recommended)* Enable **Only when The Isle is focused** so pressing your PTT key while typing or browsing outside *The Isle* never opens your mic.
+4. Hold **Whisper** (B by default) for a light whisper effect at half the usual volume and hearing distance. Choose a different key in **Voice** if B is already in use. Give each voice shortcut its own primary key.
+5. *(Recommended)* Enable **Only when The Isle is focused** so pressing either key while typing or browsing outside *The Isle* never opens your mic.
 
 > **Note:** Navigating away from `/voice` (when `/voice` is no longer the top-level page) automatically disarms PTT and puts the key watcher thread back to sleep. Embedded tab views opened inside `/voice` keep PTT and overlays active.
 
