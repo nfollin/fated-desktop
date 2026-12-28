@@ -396,14 +396,15 @@ fn save_overlay_prefs_at_path(path: &std::path::Path, prefs: &OverlayPrefs) -> R
     Err("overlay_prefs_temp_name_exhausted".into())
 }
 
+fn map_zoom_enabled(prefs: &OverlayPrefs) -> bool {
+    prefs.visible && prefs.map && !prefs.broadcast_cloak
+}
+
 pub fn effective_overlay_visibility(prefs: &OverlayPrefs, game_open: bool) -> (bool, bool) {
     if !game_open || !prefs.visible {
         return (false, false);
     }
-    (
-        prefs.voice_status || prefs.notices,
-        prefs.map && !prefs.broadcast_cloak,
-    )
+    (prefs.voice_status || prefs.notices, map_zoom_enabled(prefs))
 }
 
 pub fn overlay_available(
@@ -439,13 +440,14 @@ fn try_apply_overlay_prefs(app: &AppHandle, prefs: &OverlayPrefs) -> Result<(), 
     };
 
     if let Some(ptt) = app.try_state::<crate::ptt::PttController>() {
-        ptt.configure_zoom(map_visible, &prefs.zoom_in_key, &prefs.zoom_out_key);
-        ptt.configure_encounter_hotkeys(
-            game_open,
-            game_open,
-            &prefs.forensics_key,
-            &prefs.call_match_key,
+        // The 250 ms overlay visibility timer can lag behind an Alt+Tab.
+        // Keep bindings configured. The input watcher checks focus each sample.
+        ptt.configure_zoom(
+            map_zoom_enabled(prefs),
+            &prefs.zoom_in_key,
+            &prefs.zoom_out_key,
         );
+        ptt.configure_encounter_hotkeys(true, true, &prefs.forensics_key, &prefs.call_match_key);
         ptt.configure_pickup_body_hotkey(prefs.pickup_body_key.as_deref())
             .map_err(str::to_string)?;
     }
@@ -1663,6 +1665,21 @@ mod tests {
             decide_main_close_action("exit", true),
             MainCloseAction::AllowClose
         );
+    }
+
+    #[test]
+    fn configured_zoom_survives_hidden_game_window_but_respects_map_privacy() {
+        let mut prefs = OverlayPrefs::default();
+        assert_eq!(effective_overlay_visibility(&prefs, false), (false, false));
+        assert!(map_zoom_enabled(&prefs));
+        prefs.broadcast_cloak = true;
+        assert!(!map_zoom_enabled(&prefs));
+        prefs.broadcast_cloak = false;
+        prefs.map = false;
+        assert!(!map_zoom_enabled(&prefs));
+        prefs.map = true;
+        prefs.visible = false;
+        assert!(!map_zoom_enabled(&prefs));
     }
 
     #[test]

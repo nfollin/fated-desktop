@@ -413,17 +413,16 @@ impl MapZoomState {
             self.out_down = false;
             return None;
         }
-        if self.awaiting_release {
-            if !in_down && !out_down {
-                self.awaiting_release = false;
-            }
+        if !game_focused {
+            self.awaiting_release = true;
             return None;
         }
         let prev_in = self.in_down;
         let prev_out = self.out_down;
         self.in_down = in_down;
         self.out_down = out_down;
-        if !game_focused {
+        // Seed each edge independently so a held key cannot block its peer.
+        if std::mem::take(&mut self.awaiting_release) {
             return None;
         }
         if in_down && !prev_in {
@@ -558,22 +557,19 @@ impl EncounterHotkeyState {
         }
 
         if !game_focused {
-            if forensics_primary_down || call_match_primary_down {
-                self.awaiting_release = true;
-            }
+            self.awaiting_release = true;
             self.forensics_primary_down = false;
             self.call_match_primary_down = false;
             return Vec::new();
         }
 
-        if self.awaiting_release {
-            if !forensics_primary_down && !call_match_primary_down {
-                self.awaiting_release = false;
-            }
+        if std::mem::take(&mut self.awaiting_release) {
+            self.forensics_primary_down = forensics_primary_down;
+            self.call_match_primary_down = call_match_primary_down;
             return Vec::new();
         }
 
-        let mut triggered = Vec::with_capacity(2);
+        let mut triggered = Vec::new();
         if forensics_down && forensics_primary_down && !self.forensics_primary_down {
             triggered.push(EncounterHotkeyKind::Forensics);
         }
@@ -881,20 +877,20 @@ fn is_combo_down(combo: &PttCombo, allow_numpad_alias: bool) -> bool {
     false
 }
 
-fn is_combo_down_exact(combo: &PttCombo) -> bool {
-    if !encounter_modifiers_match_exactly_with(combo, is_vk_down) {
-        return false;
-    }
-    is_vk_down(combo.key_vk)
-}
-
-fn is_primary_key_down(combo: &PttCombo) -> bool {
-    match combo.key_vk {
-        0x10 => is_vk_down(0x10) || is_vk_down(0xA0) || is_vk_down(0xA1),
-        0x11 => is_vk_down(0x11) || is_vk_down(0xA2) || is_vk_down(0xA3),
-        0x12 => is_vk_down(0x12) || is_vk_down(0xA4) || is_vk_down(0xA5),
-        _ => is_vk_down(combo.key_vk),
-    }
+// Read the primary once. A short tap must not be split between two key reads.
+fn sample_exact_key(
+    combo: Option<&PttCombo>,
+    game_focused: bool,
+    is_down: impl Fn(u16) -> bool,
+) -> (bool, bool) {
+    let Some(combo) = combo.filter(|_| game_focused) else {
+        return (false, false);
+    };
+    let primary = is_down(combo.key_vk);
+    (
+        primary,
+        primary && encounter_modifiers_match_exactly_with(combo, is_down),
+    )
 }
 
 fn modifiers_match_exactly_with(combo: &PttCombo, is_down: impl Fn(u16) -> bool) -> bool {
@@ -1065,47 +1061,42 @@ fn watcher_loop(app: AppHandle, inner: Arc<(Mutex<PttShared>, Condvar)>) {
         }
         drop(guard);
 
-        let key_down = ptt_combo.as_ref().is_some_and(|c| is_combo_down(c, false));
-        let in_down = zoom_in.as_ref().is_some_and(|c| {
-            let alias = zoom_out.as_ref().is_none_or(|o| o.key_vk != 0x6B);
-            is_combo_down(c, alias)
-        });
-        let out_down = zoom_out.as_ref().is_some_and(|c| {
-            let alias = zoom_in.as_ref().is_none_or(|i| i.key_vk != 0x6D);
-            is_combo_down(c, alias)
-        });
-        let forensics_down = forensics.as_ref().is_some_and(is_combo_down_exact);
-        let call_match_down = call_match.as_ref().is_some_and(is_combo_down_exact);
-        let forensics_primary_down = forensics.as_ref().is_some_and(is_primary_key_down);
-        let call_match_primary_down = call_match.as_ref().is_some_and(is_primary_key_down);
-
         let need_focus = report_target.is_some()
             || (ptt_combo.is_some() && game_only)
-            || in_down
-            || out_down
+            || zoom_in.is_some()
+            || zoom_out.is_some()
             || forensics.is_some()
             || call_match.is_some()
-            || pickup_body.is_some();
+            || pickup_body.is_some()
+            || drop_body.is_some();
         let game_focused = if need_focus {
             foreground.poll()
         } else {
             foreground = ForegroundGame::default();
             false
         };
-        let pickup_body_primary_down =
-            game_focused && pickup_body.as_ref().is_some_and(is_primary_key_down);
-        let pickup_body_down =
-            game_focused && pickup_body.as_ref().is_some_and(is_combo_down_exact);
-        let drop_body_primary_down =
-            game_focused && drop_body.as_ref().is_some_and(is_primary_key_down);
-        let drop_body_down = game_focused && drop_body.as_ref().is_some_and(is_combo_down_exact);
-        let report_samples = report_combos.each_ref().map(|combo| {
-            let Some(combo) = combo.as_ref().filter(|_| game_focused) else {
-                return (false, false);
-            };
-            let primary = is_primary_key_down(combo);
-            (primary, primary && is_combo_down_exact(combo))
-        });
+        let key_down = ptt_combo.as_ref().is_some_and(|c| is_combo_down(c, false));
+        let in_down = game_focused
+            && zoom_in.as_ref().is_some_and(|c| {
+                let alias = zoom_out.as_ref().is_none_or(|o| o.key_vk != 0x6B);
+                is_combo_down(c, alias)
+            });
+        let out_down = game_focused
+            && zoom_out.as_ref().is_some_and(|c| {
+                let alias = zoom_in.as_ref().is_none_or(|i| i.key_vk != 0x6D);
+                is_combo_down(c, alias)
+            });
+        let (forensics_primary_down, forensics_down) =
+            sample_exact_key(forensics.as_ref(), game_focused, is_vk_down);
+        let (call_match_primary_down, call_match_down) =
+            sample_exact_key(call_match.as_ref(), game_focused, is_vk_down);
+        let (pickup_body_primary_down, pickup_body_down) =
+            sample_exact_key(pickup_body.as_ref(), game_focused, is_vk_down);
+        let (drop_body_primary_down, drop_body_down) =
+            sample_exact_key(drop_body.as_ref(), game_focused, is_vk_down);
+        let report_samples = report_combos
+            .each_ref()
+            .map(|key| sample_exact_key(key.as_ref(), game_focused, is_vk_down));
         let ptt_game_ok = if game_only { game_focused } else { true };
 
         guard = lock.lock().expect("PTT state mutex poisoned");
@@ -1195,29 +1186,56 @@ fn watcher_loop(app: AppHandle, inner: Arc<(Mutex<PttShared>, Condvar)>) {
                 tray.step_map_zoom(&app, matches!(dir, ZoomDirection::In));
             }
         }
-        if let Some(label) = report_target.filter(|_| report_triggered) {
-            if let Some(voice) = app.get_webview_window(label) {
-                if voice
-                    .url()
-                    .is_ok_and(|u| is_companion_origin(&u) && u.path() == "/voice")
-                {
-                    let _ = app.emit_to(label, "desktop-quick-report", ());
-                }
-            }
-        }
-        for kind in encounter_events {
-            emit_encounter_hotkey(&app, kind);
-        }
-        for payload in [pickup, drop_action].into_iter().flatten() {
-            let emit_result = emit_pt_carry_action(&app, payload);
-            if let Ok(mut shared) = lock.lock() {
-                match emit_result {
-                    Ok(()) => {
-                        shared.pickup_body_emitted_count =
-                            shared.pickup_body_emitted_count.saturating_add(1);
-                        shared.pickup_body_last_error = "none";
+        // WebView URL checks can block on the UI thread. Queue them in order
+        // so a slow window cannot stall the next sample or a PTT release.
+        let carrying = pickup.is_some() || drop_action.is_some();
+        let report = report_target.filter(|_| report_triggered);
+        if report.is_some() || carrying || !encounter_events.is_empty() {
+            let handle = app.clone();
+            let state = Arc::clone(&inner);
+            let queued = app.run_on_main_thread(move || {
+                if !is_the_isle_foreground() {
+                    if carrying {
+                        if let Ok(mut shared) = state.0.lock() {
+                            shared.pickup_body_last_error = "focus_lost";
+                        }
                     }
-                    Err(error) => shared.pickup_body_last_error = error,
+                    return;
+                }
+                if let Some(label) = report {
+                    let joined = state
+                        .0
+                        .lock()
+                        .is_ok_and(|shared| shared.report.target == Some(label));
+                    if joined
+                        && handle
+                            .get_webview_window(label)
+                            .and_then(|w| w.url().ok())
+                            .is_some_and(|u| is_companion_origin(&u) && u.path() == "/voice")
+                    {
+                        let _ = handle.emit_to(label, "desktop-quick-report", ());
+                    }
+                }
+                for kind in encounter_events {
+                    emit_encounter_hotkey(&handle, kind);
+                }
+                for payload in [pickup, drop_action].into_iter().flatten() {
+                    let emit_result = emit_pt_carry_action(&handle, payload);
+                    if let Ok(mut shared) = state.0.lock() {
+                        match emit_result {
+                            Ok(()) => {
+                                shared.pickup_body_emitted_count =
+                                    shared.pickup_body_emitted_count.saturating_add(1);
+                                shared.pickup_body_last_error = "none";
+                            }
+                            Err(error) => shared.pickup_body_last_error = error,
+                        }
+                    }
+                }
+            });
+            if carrying && queued.is_err() {
+                if let Ok(mut shared) = lock.lock() {
+                    shared.pickup_body_last_error = "dispatch_failed";
                 }
             }
         }
@@ -1238,18 +1256,8 @@ fn watcher_loop(app: AppHandle, inner: Arc<(Mutex<PttShared>, Condvar)>) {
             || pickup_body_active
             || drop_body_active
         {
-            let interval = if report_active
-                || ptt_armed
-                || encounter_active
-                || pickup_body_active
-                || drop_body_active
-            {
-                POLL_INTERVAL
-            } else {
-                Duration::from_millis(25)
-            };
             let (next_guard, _) = cvar
-                .wait_timeout(guard, interval)
+                .wait_timeout(guard, POLL_INTERVAL)
                 .expect("PTT state mutex poisoned");
             guard = next_guard;
         }
@@ -1542,6 +1550,7 @@ mod tests {
         // Key pressed while not focused in The Isle does nothing.
         assert_eq!(zoom.poll_zoom(true, false, false), None);
         assert_eq!(zoom.poll_zoom(false, false, false), None);
+        assert_eq!(zoom.poll_zoom(false, false, true), None);
 
         // Rising edge in game zooms in once; holding does not repeat.
         assert_eq!(zoom.poll_zoom(true, false, true), Some(ZoomDirection::In));
@@ -1580,6 +1589,73 @@ mod tests {
         assert!(keys.poll(true, [(false, false), (true, true)], free));
         keys.set_connected("main", false);
         assert!(keys.keys.iter().all(|key| !key.is_active()));
+    }
+
+    #[test]
+    fn one_sample_taps_are_preserved_and_background_input_is_never_read() {
+        use std::cell::Cell;
+        for key in ["F7", "F8", "Mouse4", "Mouse5", "Q", "G", "F9"] {
+            let combo = parse_ptt_combo(key).unwrap();
+            let reads = Cell::new(0);
+            let tap = |vk| {
+                if vk != combo.key_vk {
+                    return false;
+                }
+                reads.set(reads.get() + 1);
+                reads.get() == 1
+            };
+            assert_eq!(
+                sample_exact_key(Some(&combo), false, |_| panic!("outside game")),
+                (false, false)
+            );
+            assert_eq!(
+                sample_exact_key(None, true, |_| panic!("disabled")),
+                (false, false)
+            );
+            assert_eq!(sample_exact_key(Some(&combo), true, tap), (true, true));
+            assert_eq!(reads.get(), 1);
+        }
+        let combo = parse_ptt_combo("Ctrl+I").unwrap();
+        assert_eq!(
+            sample_exact_key(Some(&combo), true, |v| v == 0x49),
+            (true, false)
+        );
+        assert_eq!(
+            sample_exact_key(Some(&combo), true, |v| matches!(v, 0x49 | 0xA2)),
+            (true, true)
+        );
+    }
+
+    #[test]
+    fn held_bindings_on_refocus_neither_fire_nor_block_other_shortcuts() {
+        let mut zoom = MapZoomState::new();
+        let mut encounters = EncounterHotkeyState::new();
+        zoom.configure_zoom(true, "Equal", "Minus");
+        encounters.configure(true, true, "I", "F7");
+        for _ in 0..2 {
+            assert_eq!(zoom.poll_zoom(false, false, false), None);
+            assert!(encounters
+                .poll(false, false, false, false, false)
+                .is_empty());
+            // First game sample after Alt+Tab. Suppress the two held keys.
+            assert_eq!(zoom.poll_zoom(true, false, true), None);
+            assert!(encounters.poll(true, false, true, false, true).is_empty());
+            // A different key on the very next sample must work.
+            assert_eq!(zoom.poll_zoom(true, true, true), Some(ZoomDirection::Out));
+            assert_eq!(
+                encounters.poll(true, true, true, true, true),
+                vec![EncounterHotkeyKind::CallMatch]
+            );
+            assert_eq!(zoom.poll_zoom(true, true, true), None);
+            assert!(encounters.poll(true, true, true, true, true).is_empty());
+            assert_eq!(zoom.poll_zoom(false, false, true), None);
+            assert!(encounters.poll(false, false, false, false, true).is_empty());
+            assert_eq!(zoom.poll_zoom(true, false, true), Some(ZoomDirection::In));
+            assert_eq!(
+                encounters.poll(true, false, true, false, true),
+                vec![EncounterHotkeyKind::Forensics]
+            );
+        }
     }
 
     #[test]
