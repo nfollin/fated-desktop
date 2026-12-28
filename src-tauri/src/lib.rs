@@ -113,6 +113,11 @@ fn set_voice_state(
     if !is_companion_origin(&url) {
         return Err("forbidden_origin".to_string());
     }
+    if url.path() == "/voice" {
+        if let Some(ptt) = app.try_state::<PttController>() {
+            ptt.set_report_connected(webview.label(), state.connected);
+        }
+    }
     tray.set_voice_state(&state);
     let _ = app.emit_to("overlay", "voice-overlay-state", &state);
     Ok(())
@@ -762,6 +767,9 @@ pub fn run() {
         .on_window_event(|window, event| {
             if window.label() == "voice-popout" && matches!(event, WindowEvent::Destroyed) {
                 let app = window.app_handle();
+                if let Some(ptt) = app.try_state::<PttController>() {
+                    ptt.set_report_connected("voice-popout", false);
+                }
                 let main_on_voice = app
                     .get_webview_window("main")
                     .and_then(|w| w.url().ok())

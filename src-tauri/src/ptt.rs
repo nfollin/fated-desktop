@@ -446,13 +446,13 @@ pub struct EncounterHotkeyState {
 }
 
 #[derive(Debug, Default)]
-pub struct PickupBodyHotkeyState {
+pub struct GameHotkeyState {
     combo: Option<PttCombo>,
     primary_down: bool,
     awaiting_release: bool,
 }
 
-impl PickupBodyHotkeyState {
+impl GameHotkeyState {
     pub fn new() -> Self {
         Self::default()
     }
@@ -590,12 +590,45 @@ pub struct PttController {
     inner: Arc<(Mutex<PttShared>, Condvar)>,
 }
 
+#[derive(Default)]
+struct ReportHotkeys {
+    target: Option<&'static str>,
+    keys: [GameHotkeyState; 2],
+}
+
+impl ReportHotkeys {
+    fn set_connected(&mut self, label: &'static str, connected: bool) {
+        if !connected && self.target != Some(label) {
+            return;
+        }
+        let next = connected.then_some(label);
+        if self.target == next {
+            return;
+        }
+        self.target = next;
+        self.keys = Default::default();
+        for (key, binding) in self.keys.iter_mut().zip(["F9", "Shift+R"]) {
+            key.configure(connected.then_some(binding));
+        }
+    }
+
+    fn poll(&mut self, focused: bool, samples: [(bool, bool); 2], conflicts: [bool; 2]) -> bool {
+        let mut send = false;
+        for (i, key) in self.keys.iter_mut().enumerate() {
+            let (primary, exact) = samples[i];
+            send |= key.poll(primary, exact, focused) && !conflicts[i];
+        }
+        send
+    }
+}
+
 struct PttShared {
+    report: ReportHotkeys,
     state: PttState,
     zoom: MapZoomState,
     encounter: EncounterHotkeyState,
-    pickup_body: PickupBodyHotkeyState,
-    drop_body: PickupBodyHotkeyState,
+    pickup_body: GameHotkeyState,
+    drop_body: GameHotkeyState,
     pickup_body_game_focused: bool,
     pickup_body_captured_count: u64,
     pickup_body_emitted_count: u64,
@@ -607,11 +640,12 @@ impl PttController {
     pub fn spawn(app: AppHandle) -> Self {
         let inner = Arc::new((
             Mutex::new(PttShared {
+                report: ReportHotkeys::default(),
                 state: PttState::new(),
                 zoom: MapZoomState::new(),
                 encounter: EncounterHotkeyState::new(),
-                pickup_body: PickupBodyHotkeyState::new(),
-                drop_body: PickupBodyHotkeyState::new(),
+                pickup_body: GameHotkeyState::new(),
+                drop_body: GameHotkeyState::new(),
                 pickup_body_game_focused: false,
                 pickup_body_captured_count: 0,
                 pickup_body_emitted_count: 0,
@@ -644,7 +678,23 @@ impl PttController {
         Ok(())
     }
 
+    pub fn set_report_connected(&self, label: &str, connected: bool) {
+        let label = match label {
+            "main" => "main",
+            "voice-popout" => "voice-popout",
+            _ => return,
+        };
+        let (lock, cvar) = &*self.inner;
+        if let Ok(mut shared) = lock.lock() {
+            shared
+                .report
+                .set_connected(label, connected && cfg!(windows));
+            cvar.notify_all();
+        }
+    }
+
     pub fn disarm(&self, app: &AppHandle) {
+        self.set_report_connected("main", false);
         let _ = self.configure(
             app,
             PttConfig {
@@ -939,8 +989,8 @@ fn configure_ptt_state(
 }
 
 fn configure_pickup_body_state(
-    state: &mut PickupBodyHotkeyState,
-    drop_state: &mut PickupBodyHotkeyState,
+    state: &mut GameHotkeyState,
+    drop_state: &mut GameHotkeyState,
     ptt_combo: Option<&PttCombo>,
     key: Option<&str>,
 ) -> Result<(), &'static str> {
@@ -988,13 +1038,20 @@ fn watcher_loop(app: AppHandle, inner: Arc<(Mutex<PttShared>, Condvar)>) {
 
     let mut foreground = ForegroundGame::default();
     while !guard.stopped {
+        let report_target = guard.report.target;
+        let report_combos = guard
+            .report
+            .keys
+            .each_ref()
+            .map(GameHotkeyState::current_combo);
         let ptt_combo = guard.state.current_combo();
         let game_only = guard.state.game_only();
         let (zoom_in, zoom_out) = guard.zoom.current_combos();
         let (forensics, call_match) = guard.encounter.current_combos();
         let pickup_body = guard.pickup_body.current_combo();
         let drop_body = guard.drop_body.current_combo();
-        if ptt_combo.is_none()
+        if report_target.is_none()
+            && ptt_combo.is_none()
             && zoom_in.is_none()
             && zoom_out.is_none()
             && forensics.is_none()
@@ -1022,7 +1079,8 @@ fn watcher_loop(app: AppHandle, inner: Arc<(Mutex<PttShared>, Condvar)>) {
         let forensics_primary_down = forensics.as_ref().is_some_and(is_primary_key_down);
         let call_match_primary_down = call_match.as_ref().is_some_and(is_primary_key_down);
 
-        let need_focus = (ptt_combo.is_some() && game_only)
+        let need_focus = report_target.is_some()
+            || (ptt_combo.is_some() && game_only)
             || in_down
             || out_down
             || forensics.is_some()
@@ -1041,12 +1099,45 @@ fn watcher_loop(app: AppHandle, inner: Arc<(Mutex<PttShared>, Condvar)>) {
         let drop_body_primary_down =
             game_focused && drop_body.as_ref().is_some_and(is_primary_key_down);
         let drop_body_down = game_focused && drop_body.as_ref().is_some_and(is_combo_down_exact);
+        let report_samples = report_combos.each_ref().map(|combo| {
+            let Some(combo) = combo.as_ref().filter(|_| game_focused) else {
+                return (false, false);
+            };
+            let primary = is_primary_key_down(combo);
+            (primary, primary && is_combo_down_exact(combo))
+        });
         let ptt_game_ok = if game_only { game_focused } else { true };
 
         guard = lock.lock().expect("PTT state mutex poisoned");
         if guard.stopped {
             break;
         }
+        // An existing game binding wins. Keep tracking the primary key through
+        // a conflict so a modifier change cannot report a held key.
+        let report_triggered = if report_target.is_some() && guard.report.target == report_target {
+            let conflicts = std::array::from_fn(|i| {
+                if !report_samples[i].1 {
+                    return false;
+                }
+                let Some(key) = report_combos[i].as_ref() else {
+                    return false;
+                };
+                ptt_combo
+                    .as_ref()
+                    .is_some_and(|c| pickup_combo_overlaps_ptt(key, c))
+                    || [&zoom_in, &zoom_out]
+                        .into_iter()
+                        .flatten()
+                        .any(|c| exact_combo_overlaps_zoom(key, c, false))
+                    || [&forensics, &call_match, &pickup_body, &drop_body]
+                        .into_iter()
+                        .flatten()
+                        .any(|c| exact_combos_overlap(key, c))
+            });
+            guard.report.poll(game_focused, report_samples, conflicts)
+        } else {
+            false
+        };
         let transition = if ptt_combo.is_some() && guard.state.current_combo() == ptt_combo {
             guard.state.poll(key_down, ptt_game_ok)
         } else {
@@ -1104,6 +1195,16 @@ fn watcher_loop(app: AppHandle, inner: Arc<(Mutex<PttShared>, Condvar)>) {
                 tray.step_map_zoom(&app, matches!(dir, ZoomDirection::In));
             }
         }
+        if let Some(label) = report_target.filter(|_| report_triggered) {
+            if let Some(voice) = app.get_webview_window(label) {
+                if voice
+                    .url()
+                    .is_ok_and(|u| is_companion_origin(&u) && u.path() == "/voice")
+                {
+                    let _ = app.emit_to(label, "desktop-quick-report", ());
+                }
+            }
+        }
         for kind in encounter_events {
             emit_encounter_hotkey(&app, kind);
         }
@@ -1125,17 +1226,28 @@ fn watcher_loop(app: AppHandle, inner: Arc<(Mutex<PttShared>, Condvar)>) {
             break;
         }
         let ptt_armed = guard.state.is_armed();
+        let report_active = guard.report.target.is_some();
         let zoom_active = guard.zoom.is_active();
         let encounter_active = guard.encounter.is_active();
         let pickup_body_active = guard.pickup_body.is_active();
         let drop_body_active = guard.drop_body.is_active();
-        if ptt_armed || zoom_active || encounter_active || pickup_body_active || drop_body_active {
-            let interval =
-                if ptt_armed || encounter_active || pickup_body_active || drop_body_active {
-                    POLL_INTERVAL
-                } else {
-                    Duration::from_millis(25)
-                };
+        if report_active
+            || ptt_armed
+            || zoom_active
+            || encounter_active
+            || pickup_body_active
+            || drop_body_active
+        {
+            let interval = if report_active
+                || ptt_armed
+                || encounter_active
+                || pickup_body_active
+                || drop_body_active
+            {
+                POLL_INTERVAL
+            } else {
+                Duration::from_millis(25)
+            };
             let (next_guard, _) = cvar
                 .wait_timeout(guard, interval)
                 .expect("PTT state mutex poisoned");
@@ -1447,6 +1559,30 @@ mod tests {
     }
 
     #[test]
+    fn report_keys_require_voice_game_focus_and_a_fresh_unclaimed_press() {
+        let mut keys = ReportHotkeys::default();
+        let up = [(false, false); 2];
+        let down = [(true, true), (false, false)];
+        let free = [false; 2];
+        assert!(!keys.poll(true, down, free));
+        keys.set_connected("main", true);
+        assert_eq!(keys.keys[0].current_combo(), parse_ptt_combo("F9"));
+        assert_eq!(keys.keys[1].current_combo(), parse_ptt_combo("Shift+R"));
+        assert!(!keys.poll(true, down, free));
+        assert!(!keys.poll(true, up, free));
+        assert!(keys.poll(true, down, free));
+        assert!(!keys.poll(true, down, free));
+        assert!(!keys.poll(false, up, free));
+        assert!(!keys.poll(true, down, free));
+        assert!(!keys.poll(true, up, free));
+        assert!(!keys.poll(true, down, [true, false]));
+        assert!(!keys.poll(true, down, free));
+        assert!(keys.poll(true, [(false, false), (true, true)], free));
+        keys.set_connected("main", false);
+        assert!(keys.keys.iter().all(|key| !key.is_active()));
+    }
+
+    #[test]
     fn encounter_hotkeys_support_i_and_modifier_combinations() {
         let forensics = parse_ptt_combo("I").expect("I should remain supported");
         let call_match = parse_ptt_combo("Ctrl+Shift+F7").expect("combo should parse");
@@ -1578,7 +1714,7 @@ mod tests {
     #[cfg(windows)]
     fn background_pickup_reuses_only_the_current_live_foreground_process() {
         let mut focus = ForegroundGame::default();
-        let mut pickup = PickupBodyHotkeyState::new();
+        let mut pickup = GameHotkeyState::new();
         pickup.configure(Some("Q"));
         let pid = std::process::id();
         let mut opens = 0;
@@ -1610,7 +1746,7 @@ mod tests {
 
     #[test]
     fn pickup_body_hotkey_requires_release_after_arm_and_fires_once_per_press() {
-        let mut pickup = PickupBodyHotkeyState::new();
+        let mut pickup = GameHotkeyState::new();
         pickup.configure(Some("Ctrl+Q"));
 
         assert!(!pickup.poll(false, false, true));
@@ -1622,7 +1758,7 @@ mod tests {
 
     #[test]
     fn pickup_body_hotkey_ignores_modifier_churn_until_primary_release() {
-        let mut pickup = PickupBodyHotkeyState::new();
+        let mut pickup = GameHotkeyState::new();
         pickup.configure(Some("Ctrl+Q"));
 
         assert!(!pickup.poll(false, false, true));
@@ -1644,8 +1780,8 @@ mod tests {
 
     #[test]
     fn configured_pickup_and_fixed_drop_each_fire_once_on_their_own_press() {
-        let mut pickup = PickupBodyHotkeyState::new();
-        let mut drop = PickupBodyHotkeyState::new();
+        let mut pickup = GameHotkeyState::new();
+        let mut drop = GameHotkeyState::new();
         configure_pickup_body_state(&mut pickup, &mut drop, None, Some("Q"))
             .expect("Q should configure pickup and enable G drop");
 
@@ -1700,7 +1836,7 @@ mod tests {
         let mut ptt_state = PttState::new();
         ptt_state.configure(true, "V", false);
         let pickup_state = {
-            let mut pickup = PickupBodyHotkeyState::new();
+            let mut pickup = GameHotkeyState::new();
             pickup.configure(Some("Ctrl+Q"));
             pickup
         };
@@ -1721,13 +1857,13 @@ mod tests {
         assert_eq!(ptt_state.current_combo(), before_ptt);
 
         let ptt_combo = parse_ptt_combo("G").expect("PTT binding should parse");
-        let mut pickup_state = PickupBodyHotkeyState::new();
+        let mut pickup_state = GameHotkeyState::new();
         pickup_state.configure(Some("B"));
         let before_pickup = pickup_state.current_combo();
         assert_eq!(
             configure_pickup_body_state(
                 &mut pickup_state,
-                &mut PickupBodyHotkeyState::new(),
+                &mut GameHotkeyState::new(),
                 Some(&ptt_combo),
                 Some("Q"),
             ),
@@ -1738,7 +1874,7 @@ mod tests {
 
     #[test]
     fn pickup_body_hotkey_requires_release_after_focus_loss_and_rebind() {
-        let mut pickup = PickupBodyHotkeyState::new();
+        let mut pickup = GameHotkeyState::new();
         pickup.configure(Some("Q"));
         assert!(!pickup.poll(false, false, true));
         assert!(pickup.poll(true, true, true));
