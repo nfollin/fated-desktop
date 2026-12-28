@@ -782,7 +782,10 @@ fn emit_encounter_hotkey(app: &AppHandle, kind: EncounterHotkeyKind) {
     let _ = app.emit_to("main", "encounter-hotkey", EncounterHotkeyPayload { kind });
 }
 
-fn emit_pt_carry_action(app: &AppHandle, action: PtCarryAction) -> Result<(), &'static str> {
+fn emit_pt_carry_action(
+    app: &AppHandle,
+    payload: PtCarryActionPayload,
+) -> Result<(), &'static str> {
     let Some(main) = app.get_webview_window("main") else {
         return Err("main_window_unavailable");
     };
@@ -792,7 +795,6 @@ fn emit_pt_carry_action(app: &AppHandle, action: PtCarryAction) -> Result<(), &'
     if !is_companion_origin(&url) {
         return Err("origin_blocked");
     }
-    let payload = new_pt_carry_action_payload(action);
     app.emit_to("main", PT_CARRY_ACTION_EVENT, payload)
         .map_err(|_| "dispatch_failed")
 }
@@ -984,6 +986,7 @@ fn watcher_loop(app: AppHandle, inner: Arc<(Mutex<PttShared>, Condvar)>) {
     let (lock, cvar) = &*inner;
     let mut guard = lock.lock().expect("PTT state mutex poisoned");
 
+    let mut foreground = ForegroundGame::default();
     while !guard.stopped {
         let ptt_combo = guard.state.current_combo();
         let game_only = guard.state.game_only();
@@ -999,6 +1002,7 @@ fn watcher_loop(app: AppHandle, inner: Arc<(Mutex<PttShared>, Condvar)>) {
             && pickup_body.is_none()
             && drop_body.is_none()
         {
+            foreground = ForegroundGame::default();
             guard = cvar.wait(guard).expect("PTT state mutex poisoned");
             continue;
         }
@@ -1025,8 +1029,9 @@ fn watcher_loop(app: AppHandle, inner: Arc<(Mutex<PttShared>, Condvar)>) {
             || call_match.is_some()
             || pickup_body.is_some();
         let game_focused = if need_focus {
-            is_the_isle_foreground()
+            foreground.poll()
         } else {
+            foreground = ForegroundGame::default();
             false
         };
         let pickup_body_primary_down =
@@ -1081,14 +1086,16 @@ fn watcher_loop(app: AppHandle, inner: Arc<(Mutex<PttShared>, Condvar)>) {
             } else {
                 false
             };
-        if pickup_body_triggered {
-            guard.pickup_body_captured_count = guard.pickup_body_captured_count.saturating_add(1);
-        }
-        if drop_body_triggered {
-            guard.pickup_body_captured_count = guard.pickup_body_captured_count.saturating_add(1);
-        }
+        guard.pickup_body_captured_count = guard
+            .pickup_body_captured_count
+            .saturating_add(u64::from(pickup_body_triggered) + u64::from(drop_body_triggered));
         drop(guard);
 
+        // Timestamp the press before any potentially blocking WebView calls.
+        let pickup =
+            pickup_body_triggered.then(|| new_pt_carry_action_payload(PtCarryAction::Pickup));
+        let drop_action =
+            drop_body_triggered.then(|| new_pt_carry_action_payload(PtCarryAction::Drop));
         if let Some(t) = transition {
             emit_transition(&app, t);
         }
@@ -1100,8 +1107,8 @@ fn watcher_loop(app: AppHandle, inner: Arc<(Mutex<PttShared>, Condvar)>) {
         for kind in encounter_events {
             emit_encounter_hotkey(&app, kind);
         }
-        if pickup_body_triggered {
-            let emit_result = emit_pt_carry_action(&app, PtCarryAction::Pickup);
+        for payload in [pickup, drop_action].into_iter().flatten() {
+            let emit_result = emit_pt_carry_action(&app, payload);
             if let Ok(mut shared) = lock.lock() {
                 match emit_result {
                     Ok(()) => {
@@ -1113,20 +1120,6 @@ fn watcher_loop(app: AppHandle, inner: Arc<(Mutex<PttShared>, Condvar)>) {
                 }
             }
         }
-        if drop_body_triggered {
-            let emit_result = emit_pt_carry_action(&app, PtCarryAction::Drop);
-            if let Ok(mut shared) = lock.lock() {
-                match emit_result {
-                    Ok(()) => {
-                        shared.pickup_body_emitted_count =
-                            shared.pickup_body_emitted_count.saturating_add(1);
-                        shared.pickup_body_last_error = "none";
-                    }
-                    Err(error) => shared.pickup_body_last_error = error,
-                }
-            }
-        }
-
         guard = lock.lock().expect("PTT state mutex poisoned");
         if guard.stopped {
             break;
@@ -1164,56 +1157,108 @@ fn is_vk_down(_vk: u16) -> bool {
     false
 }
 
+// Only the hotkey watcher keeps a handle across samples. The overlay watcher
+// and one-off callers can independently check focus without sharing a lock.
+#[derive(Default)]
+struct ForegroundGame {
+    #[cfg(windows)]
+    current: Option<ForegroundProcess>,
+}
+
 #[cfg(windows)]
-pub(crate) fn is_the_isle_foreground() -> bool {
-    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
-    use windows_sys::Win32::System::Threading::{
-        OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
-    };
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetForegroundWindow, GetWindowThreadProcessId,
-    };
+struct ForegroundProcess {
+    window: usize,
+    pid: u32,
+    handle: std::os::windows::io::OwnedHandle,
+    is_game: bool,
+}
 
-    struct HandleGuard(HANDLE);
-    impl Drop for HandleGuard {
-        fn drop(&mut self) {
-            if !self.0.is_null() {
-                unsafe {
-                    CloseHandle(self.0);
-                }
-            }
-        }
-    }
+#[cfg(windows)]
+impl ForegroundProcess {
+    fn open(window: usize, pid: u32) -> Option<Self> {
+        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+        use windows_sys::Win32::System::Threading::{
+            OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
+        };
 
-    unsafe {
-        let hwnd = GetForegroundWindow();
-        if hwnd.is_null() {
-            return false;
+        let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if raw.is_null() {
+            return None;
         }
-        let mut pid: u32 = 0;
-        GetWindowThreadProcessId(hwnd, &mut pid);
-        if pid == 0 {
-            return false;
-        }
-        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if handle.is_null() {
-            return false;
-        }
-        let _guard = HandleGuard(handle);
-
+        // SAFETY: OpenProcess returned a new, non-null handle owned by this sample.
+        let handle = unsafe { OwnedHandle::from_raw_handle(raw) };
         let mut buf = [0u16; 512];
         let mut len = buf.len() as u32;
-        if QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut len) == 0 {
-            return false;
+        if unsafe {
+            QueryFullProcessImageNameW(handle.as_raw_handle(), 0, buf.as_mut_ptr(), &mut len)
+        } == 0
+        {
+            return None;
         }
-        let path = String::from_utf16_lossy(&buf[..len as usize]);
-        is_target_process_path(&path)
+        Some(Self {
+            window,
+            pid,
+            handle,
+            is_game: is_target_process_path(&String::from_utf16_lossy(&buf[..len as usize])),
+        })
+    }
+
+    fn is_running(&self) -> bool {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Foundation::STILL_ACTIVE;
+        use windows_sys::Win32::System::Threading::GetExitCodeProcess;
+
+        let mut code = 0;
+        unsafe {
+            GetExitCodeProcess(self.handle.as_raw_handle(), &mut code) != 0
+                && code == STILL_ACTIVE as u32
+        }
     }
 }
 
-#[cfg(not(windows))]
+impl ForegroundGame {
+    #[cfg(windows)]
+    fn poll(&mut self) -> bool {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GetForegroundWindow, GetWindowThreadProcessId,
+        };
+
+        let hwnd = unsafe { GetForegroundWindow() };
+        let mut pid = 0;
+        if !hwnd.is_null() {
+            unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+        }
+        self.sample(hwnd as usize, pid, ForegroundProcess::open)
+    }
+
+    #[cfg(windows)]
+    fn sample(
+        &mut self,
+        window: usize,
+        pid: u32,
+        open: impl FnOnce(usize, u32) -> Option<ForegroundProcess>,
+    ) -> bool {
+        if window == 0 || pid == 0 {
+            self.current = None;
+            return false;
+        }
+        if let Some(process) = &self.current {
+            if process.window == window && process.pid == pid && process.is_running() {
+                return process.is_game;
+            }
+        }
+        self.current = open(window, pid);
+        self.current.as_ref().is_some_and(|process| process.is_game)
+    }
+
+    #[cfg(not(windows))]
+    fn poll(&mut self) -> bool {
+        false
+    }
+}
+
 pub(crate) fn is_the_isle_foreground() -> bool {
-    false
+    ForegroundGame::default().poll()
 }
 
 #[cfg(test)]
@@ -1527,6 +1572,40 @@ mod tests {
         // Releasing and pressing a modifier while I stays down must not repeat.
         assert!(hotkeys.poll(true, false, false, false, true).is_empty());
         assert!(hotkeys.poll(true, false, true, false, true).is_empty());
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn background_pickup_reuses_only_the_current_live_foreground_process() {
+        let mut focus = ForegroundGame::default();
+        let mut pickup = PickupBodyHotkeyState::new();
+        pickup.configure(Some("Q"));
+        let pid = std::process::id();
+        let mut opens = 0;
+        let mut inspect = |window, pid| {
+            opens += 1;
+            // Exercise the real Windows handle lifetime without needing a game install.
+            let mut process = ForegroundProcess::open(window, pid).unwrap();
+            assert!(!process.is_game);
+            process.is_game = window == 1;
+            Some(process)
+        };
+        for _ in 0..100 {
+            let game = focus.sample(1, pid, &mut inspect);
+            assert!(game);
+            assert!(!pickup.poll(false, false, game));
+        }
+        assert!(pickup.poll(true, true, focus.sample(1, pid, &mut inspect)));
+        // Alt-tab to another window, then back with Q still held.
+        assert!(!pickup.poll(true, true, focus.sample(2, pid, &mut inspect)));
+        assert!(!pickup.poll(true, true, focus.sample(1, pid, &mut inspect)));
+        assert!(!pickup.poll(false, false, focus.sample(1, pid, &mut inspect)));
+        assert!(pickup.poll(true, true, focus.sample(1, pid, &mut inspect)));
+        assert_eq!(opens, 3);
+        // A reused window, failed query or missing foreground cannot inherit focus.
+        assert!(!focus.sample(1, pid + 1, |_, _| None));
+        assert!(focus.current.is_none());
+        assert!(!focus.sample(0, 0, |_, _| unreachable!()));
     }
 
     #[test]
