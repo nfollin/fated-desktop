@@ -91,6 +91,9 @@ pub const SUPPORTED_PTT_KEYS: &[&str] = &[
 pub struct PttConfig {
     pub armed: bool,
     pub key: String,
+    // The site supplies the default (B) after checking existing account bindings.
+    // Older sites omit this field and must not start polling an extra key.
+    pub whisper_key: Option<String>,
     #[serde(default)]
     pub game_only: bool,
 }
@@ -258,6 +261,7 @@ pub struct PttState {
 }
 
 impl PttState {
+    #[cfg(test)]
     pub fn new() -> Self {
         Self::default()
     }
@@ -620,7 +624,7 @@ impl ReportHotkeys {
 
 struct PttShared {
     report: ReportHotkeys,
-    state: PttState,
+    voice: VoiceHotkeys,
     zoom: MapZoomState,
     encounter: EncounterHotkeyState,
     pickup_body: GameHotkeyState,
@@ -637,7 +641,7 @@ impl PttController {
         let inner = Arc::new((
             Mutex::new(PttShared {
                 report: ReportHotkeys::default(),
-                state: PttState::new(),
+                voice: VoiceHotkeys::default(),
                 zoom: MapZoomState::new(),
                 encounter: EncounterHotkeyState::new(),
                 pickup_body: GameHotkeyState::new(),
@@ -659,18 +663,15 @@ impl PttController {
     }
 
     pub fn configure(&self, app: &AppHandle, config: PttConfig) -> Result<(), &'static str> {
-        let transition = {
+        let transitions = {
             let (lock, cvar) = &*self.inner;
             let mut shared = lock.lock().expect("PTT state mutex poisoned");
             let pickup_combo = shared.pickup_body.current_combo();
-            let transition =
-                configure_ptt_state(&mut shared.state, pickup_combo.as_ref(), &config)?;
+            let transitions = shared.voice.configure(pickup_combo.as_ref(), &config)?;
             cvar.notify_all();
-            transition
+            transitions
         };
-        if let Some(t) = transition {
-            emit_transition(app, t);
-        }
+        emit_voice_transitions(app, transitions);
         Ok(())
     }
 
@@ -696,6 +697,7 @@ impl PttController {
             PttConfig {
                 armed: false,
                 key: String::new(),
+                whisper_key: None,
                 game_only: false,
             },
         );
@@ -734,12 +736,12 @@ impl PttController {
         let (lock, cvar) = &*self.inner;
         let mut shared = lock.lock().map_err(|_| "ptt_state_unavailable")?;
         let effective_key = effective_pickup_body_key(key, cfg!(windows));
-        let ptt_combo = shared.state.current_combo();
+        let voice_combos = shared.voice.combos();
         let shared = &mut *shared;
         configure_pickup_body_state(
             &mut shared.pickup_body,
             &mut shared.drop_body,
-            ptt_combo.as_ref(),
+            &voice_combos,
             effective_key,
         )?;
         if !shared.pickup_body.is_active() {
@@ -758,17 +760,7 @@ impl PttController {
         };
         let (lock, _) = &*self.inner;
         let shared = lock.lock().map_err(|_| "ptt_state_unavailable")?;
-        let drop_combo = parse_ptt_combo("G").expect("fixed drop binding should parse");
-        if pickup_combo.key_vk == drop_combo.key_vk
-            || shared
-                .state
-                .current_combo()
-                .as_ref()
-                .is_some_and(|ptt_combo| {
-                    pickup_combo_overlaps_ptt(&pickup_combo, ptt_combo)
-                        || pickup_combo_overlaps_ptt(&drop_combo, ptt_combo)
-                })
-        {
+        if pickup_conflicts(&pickup_combo, &shared.voice.combos()) {
             return Err("pickup_body_hotkey_conflict");
         }
         Ok(())
@@ -810,9 +802,25 @@ impl Drop for PttController {
     }
 }
 
-fn emit_transition(app: &AppHandle, transition: PttTransition) {
-    let pressed = matches!(transition, PttTransition::Pressed);
-    let _ = app.emit("desktop-ptt", PttEventPayload { pressed });
+fn voice_events(
+    [talk, whisper]: [Option<PttTransition>; 2],
+) -> impl Iterator<Item = (&'static str, PttEventPayload)> {
+    // For simultaneous holds, start whisper first and release it last. The site
+    // can prioritize whisper without a momentary full-volume transmission.
+    let mut events = [("desktop-ptt", talk), ("desktop-whisper", whisper)];
+    if whisper == Some(PttTransition::Pressed) {
+        events.reverse();
+    }
+    events.into_iter().filter_map(|(event, transition)| {
+        let pressed = transition? == PttTransition::Pressed;
+        Some((event, PttEventPayload { pressed }))
+    })
+}
+
+fn emit_voice_transitions(app: &AppHandle, transitions: [Option<PttTransition>; 2]) {
+    for (event, payload) in voice_events(transitions) {
+        let _ = app.emit(event, payload);
+    }
 }
 
 fn emit_encounter_hotkey(app: &AppHandle, kind: EncounterHotkeyKind) {
@@ -968,40 +976,79 @@ pub(crate) fn pickup_combo_overlaps_ptt(pickup: &PttCombo, ptt: &PttCombo) -> bo
         })
 }
 
-fn configure_ptt_state(
-    state: &mut PttState,
-    pickup_combo: Option<&PttCombo>,
-    config: &PttConfig,
-) -> Result<Option<PttTransition>, &'static str> {
-    let next_combo = config.armed.then(|| parse_ptt_combo(&config.key)).flatten();
-    let drop_combo = parse_ptt_combo("G").expect("fixed drop binding should parse");
-    if next_combo.as_ref().is_some_and(|ptt_combo| {
-        pickup_combo.is_some_and(|pickup| pickup_combo_overlaps_ptt(pickup, ptt_combo))
-            || (pickup_combo.is_some() && pickup_combo_overlaps_ptt(&drop_combo, ptt_combo))
-    }) {
-        return Err("pickup_body_hotkey_conflict");
+// Both keys use the same arming and focus policy, but have independent edges
+// and release guards so rebinding one cannot press or release the other.
+#[derive(Default)]
+struct VoiceHotkeys {
+    talk: PttState,
+    whisper: PttState,
+}
+
+impl VoiceHotkeys {
+    fn combos(&self) -> [Option<PttCombo>; 2] {
+        [self.talk.current_combo(), self.whisper.current_combo()]
     }
-    Ok(state.configure(config.armed, &config.key, config.game_only))
+
+    fn configure(
+        &mut self,
+        pickup: Option<&PttCombo>,
+        config: &PttConfig,
+    ) -> Result<[Option<PttTransition>; 2], &'static str> {
+        let whisper = config.whisper_key.as_deref().unwrap_or_default();
+        if config.armed {
+            let combos = [parse_ptt_combo(&config.key), parse_ptt_combo(whisper)];
+            if combos[0].is_none() || (config.whisper_key.is_some() && combos[1].is_none()) {
+                return Err("invalid_ptt_binding");
+            }
+            // Both bindings accept extra modifiers, so even Ctrl+B and Shift+B
+            // would fire together on Ctrl+Shift+B.
+            if let [Some(talk), Some(whisper)] = &combos {
+                if talk.key_vk == whisper.key_vk {
+                    return Err("ptt_hotkey_conflict");
+                }
+            }
+            if pickup.is_some_and(|key| pickup_conflicts(key, &combos)) {
+                return Err("pickup_body_hotkey_conflict");
+            }
+        }
+        Ok([
+            self.talk
+                .configure(config.armed, &config.key, config.game_only),
+            self.whisper
+                .configure(config.armed, whisper, config.game_only),
+        ])
+    }
+
+    fn poll(&mut self, [talk, whisper]: [bool; 2], focused: bool) -> [Option<PttTransition>; 2] {
+        [
+            self.talk.poll(talk, focused),
+            self.whisper.poll(whisper, focused),
+        ]
+    }
+}
+
+fn pickup_conflicts(pickup: &PttCombo, voice_combos: &[Option<PttCombo>; 2]) -> bool {
+    let drop_combo = parse_ptt_combo("G").expect("fixed drop binding should parse");
+    pickup.key_vk == drop_combo.key_vk
+        || voice_combos.iter().flatten().any(|ptt| {
+            pickup_combo_overlaps_ptt(pickup, ptt) || pickup_combo_overlaps_ptt(&drop_combo, ptt)
+        })
 }
 
 fn configure_pickup_body_state(
     state: &mut GameHotkeyState,
     drop_state: &mut GameHotkeyState,
-    ptt_combo: Option<&PttCombo>,
+    voice_combos: &[Option<PttCombo>; 2],
     key: Option<&str>,
 ) -> Result<(), &'static str> {
     let next_combo = key.and_then(parse_ptt_combo);
     if key.is_some() && next_combo.is_none() {
         return Err("invalid_pickupBodyKey");
     }
-    let drop_combo = parse_ptt_combo("G").expect("fixed drop binding should parse");
-    if next_combo.as_ref().is_some_and(|pickup| {
-        pickup.key_vk == drop_combo.key_vk
-            || ptt_combo.is_some_and(|ptt| {
-                pickup_combo_overlaps_ptt(pickup, ptt)
-                    || pickup_combo_overlaps_ptt(&drop_combo, ptt)
-            })
-    }) {
+    if next_combo
+        .as_ref()
+        .is_some_and(|key| pickup_conflicts(key, voice_combos))
+    {
         return Err("pickup_body_hotkey_conflict");
     }
     state.configure(key);
@@ -1040,14 +1087,15 @@ fn watcher_loop(app: AppHandle, inner: Arc<(Mutex<PttShared>, Condvar)>) {
             .keys
             .each_ref()
             .map(GameHotkeyState::current_combo);
-        let ptt_combo = guard.state.current_combo();
-        let game_only = guard.state.game_only();
+        let voice_combos = guard.voice.combos();
+        let voice_armed = voice_combos.iter().any(Option::is_some);
+        let game_only = guard.voice.talk.game_only();
         let (zoom_in, zoom_out) = guard.zoom.current_combos();
         let (forensics, call_match) = guard.encounter.current_combos();
         let pickup_body = guard.pickup_body.current_combo();
         let drop_body = guard.drop_body.current_combo();
         if report_target.is_none()
-            && ptt_combo.is_none()
+            && !voice_armed
             && zoom_in.is_none()
             && zoom_out.is_none()
             && forensics.is_none()
@@ -1062,7 +1110,7 @@ fn watcher_loop(app: AppHandle, inner: Arc<(Mutex<PttShared>, Condvar)>) {
         drop(guard);
 
         let need_focus = report_target.is_some()
-            || (ptt_combo.is_some() && game_only)
+            || (voice_armed && game_only)
             || zoom_in.is_some()
             || zoom_out.is_some()
             || forensics.is_some()
@@ -1075,7 +1123,9 @@ fn watcher_loop(app: AppHandle, inner: Arc<(Mutex<PttShared>, Condvar)>) {
             foreground = ForegroundGame::default();
             false
         };
-        let key_down = ptt_combo.as_ref().is_some_and(|c| is_combo_down(c, false));
+        let voice_down = voice_combos
+            .each_ref()
+            .map(|key| key.as_ref().is_some_and(|c| is_combo_down(c, false)));
         let in_down = game_focused
             && zoom_in.as_ref().is_some_and(|c| {
                 let alias = zoom_out.as_ref().is_none_or(|o| o.key_vk != 0x6B);
@@ -1097,7 +1147,6 @@ fn watcher_loop(app: AppHandle, inner: Arc<(Mutex<PttShared>, Condvar)>) {
         let report_samples = report_combos
             .each_ref()
             .map(|key| sample_exact_key(key.as_ref(), game_focused, is_vk_down));
-        let ptt_game_ok = if game_only { game_focused } else { true };
 
         guard = lock.lock().expect("PTT state mutex poisoned");
         if guard.stopped {
@@ -1113,9 +1162,10 @@ fn watcher_loop(app: AppHandle, inner: Arc<(Mutex<PttShared>, Condvar)>) {
                 let Some(key) = report_combos[i].as_ref() else {
                     return false;
                 };
-                ptt_combo
-                    .as_ref()
-                    .is_some_and(|c| pickup_combo_overlaps_ptt(key, c))
+                voice_combos
+                    .iter()
+                    .flatten()
+                    .any(|c| pickup_combo_overlaps_ptt(key, c))
                     || [&zoom_in, &zoom_out]
                         .into_iter()
                         .flatten()
@@ -1129,10 +1179,13 @@ fn watcher_loop(app: AppHandle, inner: Arc<(Mutex<PttShared>, Condvar)>) {
         } else {
             false
         };
-        let transition = if ptt_combo.is_some() && guard.state.current_combo() == ptt_combo {
-            guard.state.poll(key_down, ptt_game_ok)
+        let transitions = if voice_armed
+            && guard.voice.combos() == voice_combos
+            && guard.voice.talk.game_only() == game_only
+        {
+            guard.voice.poll(voice_down, game_focused)
         } else {
-            None
+            [None, None]
         };
         let zoom_dir = if guard.zoom.current_combos() == (zoom_in, zoom_out) {
             guard.zoom.poll_zoom(in_down, out_down, game_focused)
@@ -1178,9 +1231,7 @@ fn watcher_loop(app: AppHandle, inner: Arc<(Mutex<PttShared>, Condvar)>) {
             pickup_body_triggered.then(|| new_pt_carry_action_payload(PtCarryAction::Pickup));
         let drop_action =
             drop_body_triggered.then(|| new_pt_carry_action_payload(PtCarryAction::Drop));
-        if let Some(t) = transition {
-            emit_transition(&app, t);
-        }
+        emit_voice_transitions(&app, transitions);
         if let Some(dir) = zoom_dir {
             if let Some(tray) = app.try_state::<TrayState>() {
                 tray.step_map_zoom(&app, matches!(dir, ZoomDirection::In));
@@ -1243,7 +1294,7 @@ fn watcher_loop(app: AppHandle, inner: Arc<(Mutex<PttShared>, Condvar)>) {
         if guard.stopped {
             break;
         }
-        let ptt_armed = guard.state.is_armed();
+        let ptt_armed = guard.voice.talk.is_armed() || guard.voice.whisper.is_armed();
         let report_active = guard.report.target.is_some();
         let zoom_active = guard.zoom.is_active();
         let encounter_active = guard.encounter.is_active();
@@ -1522,6 +1573,99 @@ mod tests {
         // Toggling game_only while already armed preserves release state.
         assert_eq!(ptt.configure(true, "F5", false), None);
         assert_eq!(ptt.poll(true, false), Some(PttTransition::Pressed));
+    }
+
+    #[test]
+    fn whisper_is_opt_in_for_older_sites_and_rebinding_waits_for_release() {
+        use PttTransition::{Pressed, Released};
+        let mut voice = VoiceHotkeys::default();
+        let legacy = serde_json::from_str::<PttConfig>(r#"{"armed":true,"key":"B"}"#).unwrap();
+        voice.configure(None, &legacy).unwrap();
+        assert_eq!(voice.combos(), [parse_ptt_combo("B"), None]);
+        let mut config = serde_json::from_str::<PttConfig>(
+            r#"{"armed":true,"key":"V","whisperKey":"B","gameOnly":true}"#,
+        )
+        .unwrap();
+        voice.configure(None, &config).unwrap();
+        assert_eq!(voice.combos(), [parse_ptt_combo("V"), parse_ptt_combo("B")]);
+        assert_eq!(voice.poll([false, true], true), [None, None]);
+        voice.poll([false, false], true);
+        assert_eq!(voice.poll([false, true], false), [None, None]);
+        assert_eq!(voice.poll([false, true], true), [None, Some(Pressed)]);
+        assert_eq!(voice.poll([false, true], true), [None, None]);
+        assert_eq!(voice.poll([false, true], false), [None, Some(Released)]);
+        assert_eq!(
+            voice.poll([true, true], true),
+            [Some(Pressed), Some(Pressed)]
+        );
+        config.whisper_key = Some("Shift+Mouse4".into());
+        assert_eq!(voice.configure(None, &config), Ok([None, Some(Released)]));
+        assert_eq!(voice.combos()[1], parse_ptt_combo("Shift+Mouse4"));
+        assert_eq!(voice.poll([true, true], true), [None, None]);
+        assert_eq!(voice.poll([true, false], true), [None, None]);
+        assert_eq!(voice.poll([true, true], true), [None, Some(Pressed)]);
+        assert_eq!(voice.poll([false, true], true), [Some(Released), None]);
+        assert_eq!(voice.poll([false, false], true), [None, Some(Released)]);
+        voice.poll([true, true], true);
+        config.armed = false;
+        assert_eq!(
+            voice.configure(None, &config),
+            Ok([Some(Released), Some(Released)])
+        );
+        assert_eq!(voice.combos(), [None, None]);
+        assert_eq!(voice.poll([true, true], true), [None, None]);
+    }
+
+    #[test]
+    fn whisper_event_precedes_a_simultaneous_press_and_follows_a_simultaneous_release() {
+        use PttTransition::{Pressed, Released};
+        let events = |edges| {
+            voice_events(edges)
+                .map(|(name, payload)| (name, payload.pressed))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            events([Some(Pressed); 2]),
+            [("desktop-whisper", true), ("desktop-ptt", true)]
+        );
+        assert_eq!(
+            events([Some(Released); 2]),
+            [("desktop-ptt", false), ("desktop-whisper", false)]
+        );
+        assert_eq!(events([None, Some(Released)]), [("desktop-whisper", false)]);
+        assert_eq!(events([Some(Pressed), None]), [("desktop-ptt", true)]);
+    }
+
+    #[test]
+    fn whisper_conflicts_preserve_both_previous_bindings() {
+        let mut voice = VoiceHotkeys::default();
+        let mut config = PttConfig {
+            armed: true,
+            key: "V".into(),
+            whisper_key: Some("B".into()),
+            game_only: false,
+        };
+        voice.configure(None, &config).unwrap();
+        let initial = voice.combos();
+        let pickup = parse_ptt_combo("Ctrl+Q");
+        config.key = "Ctrl+V".into();
+        for (whisper, error) in [
+            ("Shift+V", "ptt_hotkey_conflict"),
+            ("Q", "pickup_body_hotkey_conflict"),
+            ("G", "pickup_body_hotkey_conflict"),
+            ("Invalid", "invalid_ptt_binding"),
+        ] {
+            config.whisper_key = Some(whisper.into());
+            assert_eq!(voice.configure(pickup.as_ref(), &config), Err(error));
+            assert_eq!(voice.combos(), initial);
+        }
+        assert!(pickup_conflicts(
+            &parse_ptt_combo("Shift+B").unwrap(),
+            &initial
+        ));
+        config.whisper_key = None;
+        voice.configure(None, &config).unwrap();
+        assert_eq!(voice.combos(), [parse_ptt_combo("Ctrl+V"), None]);
     }
 
     #[test]
@@ -1858,7 +2002,7 @@ mod tests {
     fn configured_pickup_and_fixed_drop_each_fire_once_on_their_own_press() {
         let mut pickup = GameHotkeyState::new();
         let mut drop = GameHotkeyState::new();
-        configure_pickup_body_state(&mut pickup, &mut drop, None, Some("Q"))
+        configure_pickup_body_state(&mut pickup, &mut drop, &[None, None], Some("Q"))
             .expect("Q should configure pickup and enable G drop");
 
         assert!(!pickup.poll(false, false, true));
@@ -1909,28 +2053,25 @@ mod tests {
 
     #[test]
     fn rejecting_ptt_and_pickup_conflicts_preserves_both_previous_bindings() {
-        let mut ptt_state = PttState::new();
-        ptt_state.configure(true, "V", false);
+        let mut voice = VoiceHotkeys::default();
+        voice.talk.configure(true, "V", false);
         let pickup_state = {
             let mut pickup = GameHotkeyState::new();
             pickup.configure(Some("Ctrl+Q"));
             pickup
         };
-        let before_ptt = ptt_state.current_combo();
+        let before_ptt = voice.combos();
         let ptt_config = PttConfig {
             armed: true,
             key: "G".into(),
+            whisper_key: None,
             game_only: false,
         };
         assert_eq!(
-            configure_ptt_state(
-                &mut ptt_state,
-                pickup_state.current_combo().as_ref(),
-                &ptt_config,
-            ),
+            voice.configure(pickup_state.current_combo().as_ref(), &ptt_config),
             Err("pickup_body_hotkey_conflict")
         );
-        assert_eq!(ptt_state.current_combo(), before_ptt);
+        assert_eq!(voice.combos(), before_ptt);
 
         let ptt_combo = parse_ptt_combo("G").expect("PTT binding should parse");
         let mut pickup_state = GameHotkeyState::new();
@@ -1940,7 +2081,7 @@ mod tests {
             configure_pickup_body_state(
                 &mut pickup_state,
                 &mut GameHotkeyState::new(),
-                Some(&ptt_combo),
+                &[Some(ptt_combo), None],
                 Some("Q"),
             ),
             Err("pickup_body_hotkey_conflict")

@@ -42,6 +42,7 @@ pub struct DesktopInfo {
     pub version: String,
     pub platform: &'static str,
     pub ptt_keys: &'static [&'static str],
+    pub whisper_hotkey_supported: bool,
     pub overlay_available: bool,
     pub encounter_hotkeys_supported: bool,
     pub pickup_body_hotkey_supported: bool,
@@ -411,6 +412,7 @@ fn get_desktop_info(
         version: env!("CARGO_PKG_VERSION").to_string(),
         platform: std::env::consts::OS,
         ptt_keys: SUPPORTED_PTT_KEYS,
+        whisper_hotkey_supported: cfg!(windows),
         encounter_hotkeys_supported: cfg!(windows),
         pickup_body_hotkey_supported: cfg!(windows),
         pt_carry_actions_supported: cfg!(windows),
@@ -899,6 +901,7 @@ mod tests {
             version: "0.1.7".into(),
             platform: std::env::consts::OS,
             ptt_keys: SUPPORTED_PTT_KEYS,
+            whisper_hotkey_supported: cfg!(windows),
             overlay_available: false,
             encounter_hotkeys_supported: cfg!(windows),
             pickup_body_hotkey_supported: cfg!(windows),
@@ -907,6 +910,7 @@ mod tests {
             pickup_body_hotkey: PickupBodyHotkeyStatus::default(),
         })
         .expect("desktop info should serialize");
+        assert_eq!(value["whisperHotkeySupported"], cfg!(windows));
         assert_eq!(
             value["encounterHotkeysSupported"],
             serde_json::Value::Bool(cfg!(windows))
