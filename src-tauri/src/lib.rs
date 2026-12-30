@@ -47,6 +47,7 @@ pub struct DesktopInfo {
     pub encounter_hotkeys_supported: bool,
     pub pickup_body_hotkey_supported: bool,
     pub pt_carry_actions_supported: bool,
+    pub pt_carry_shared_key_supported: bool,
     pub audio_troubleshooter_supported: bool,
     pub pickup_body_hotkey: PickupBodyHotkeyStatus,
 }
@@ -416,6 +417,7 @@ fn get_desktop_info(
         encounter_hotkeys_supported: cfg!(windows),
         pickup_body_hotkey_supported: cfg!(windows),
         pt_carry_actions_supported: cfg!(windows),
+        pt_carry_shared_key_supported: cfg!(windows),
         audio_troubleshooter_supported: cfg!(windows),
         pickup_body_hotkey,
         overlay_available: tray::overlay_available(
@@ -906,6 +908,7 @@ mod tests {
             encounter_hotkeys_supported: cfg!(windows),
             pickup_body_hotkey_supported: cfg!(windows),
             pt_carry_actions_supported: cfg!(windows),
+            pt_carry_shared_key_supported: cfg!(windows),
             audio_troubleshooter_supported: cfg!(windows),
             pickup_body_hotkey: PickupBodyHotkeyStatus::default(),
         })
@@ -930,6 +933,7 @@ mod tests {
         );
         assert!(value.get("audio_troubleshooter_supported").is_none());
         assert!(value.get("pt_carry_actions_supported").is_none());
+        assert_eq!(value["ptCarrySharedKeySupported"], cfg!(windows));
         assert!(value.get("pickup_body_hotkey_supported").is_none());
         assert_eq!(value["pickupBodyHotkey"]["enabled"], false);
         assert_eq!(value["pickupBodyHotkey"]["configured"], false);

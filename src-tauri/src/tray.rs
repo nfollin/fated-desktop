@@ -161,7 +161,8 @@ impl OverlayPrefs {
         }
         let drop_key = parse_ptt_combo("G").expect("fixed drop binding should parse");
         if self.pickup_body_key.as_deref().is_some_and(|key| {
-            crate::ptt::parse_ptt_combo(key).is_none_or(|combo| combo.key_vk == drop_key.key_vk)
+            crate::ptt::parse_ptt_combo(key)
+                .is_none_or(|combo| combo.key_vk == drop_key.key_vk && combo != drop_key)
         }) {
             self.pickup_body_key = None;
         }
@@ -209,7 +210,7 @@ impl OverlayPrefs {
             let drop = parse_ptt_combo("G").expect("fixed drop binding should parse");
             exact_combos_overlap(pickup, &forensics)
                 || exact_combos_overlap(pickup, &call_match)
-                || pickup.key_vk == drop.key_vk
+                || (pickup.key_vk == drop.key_vk && pickup != &drop)
                 || exact_combos_overlap(&drop, &forensics)
                 || exact_combos_overlap(&drop, &call_match)
                 || exact_combo_overlaps_zoom(pickup, &zoom_in, zoom_out.key_vk != 0x6B)
@@ -1216,7 +1217,8 @@ mod tests {
             ..OverlayPrefs::default()
         }
         .sanitized();
-        assert_eq!(legacy_g_pickup.pickup_body_key, None);
+        assert_eq!(legacy_g_pickup.pickup_body_key.as_deref(), Some("G"));
+        assert!(legacy_g_pickup.validated_for_save().is_ok());
 
         let tray_pref = OverlayPrefs {
             close_behavior: "tray".into(),
