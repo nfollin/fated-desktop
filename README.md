@@ -6,6 +6,8 @@
 
 ## Key Features
 
+- **Friends overlay** opens an interactive, always-on-top window from the tray. Sign in to the companion and enable **Show overlays**. Exchange a one-use code, approve a friend request, then invite a friend to a same-species group from anywhere on the map. Turning off overlays closes this window.
+
 - **OS-Wide Global Push-to-Talk (PTT):** Hold your bound key or mouse button to transmit on proximity voice while *The Isle: Evrima* is focused or fullscreen—something standard web browsers block once the browser loses window focus.
   - Supports single keys (`A`–`Z`, `0`–`9`, `F1`–`F12`, `Space`, `Tab`, `Caps Lock`, punctuation, `Numpad +`/`-`), side mouse buttons (`Mouse 4`, `Mouse 5`), standalone left/right modifiers, and `Ctrl` / `Shift` / `Alt` combinations (for example, `Ctrl + Shift + V` or `Shift + Mouse 4`).
 - **"Only When The Isle Is Focused" Mic Gate:** Optional foreground check (`TheIsleClient-Win64-Shipping.exe`) that ignores your PTT key when you `Alt+Tab` to another window and immediately releases the mic on focus loss.
