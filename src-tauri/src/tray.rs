@@ -434,6 +434,11 @@ fn try_apply_overlay_prefs(app: &AppHandle, prefs: &OverlayPrefs) -> Result<(), 
         .map(|t| t.is_game_foreground())
         .unwrap_or_else(crate::ptt::is_the_isle_foreground);
     let (voice_visible, map_visible) = effective_overlay_visibility(prefs, game_open);
+    if !prefs.visible {
+        if let Some(friends) = app.get_webview_window("friends-overlay") {
+            native_result(friends.destroy(), "close friends overlay")?;
+        }
+    }
     let align = if prefs.corner.ends_with("right") {
         "right"
     } else {
@@ -573,6 +578,7 @@ pub struct TrayState {
     toggle_mute_item: MenuItem<tauri::Wry>,
     toggle_deafen_item: MenuItem<tauri::Wry>,
     leave_voice_item: MenuItem<tauri::Wry>,
+    friends_item: MenuItem<tauri::Wry>,
     show_overlay_item: CheckMenuItem<tauri::Wry>,
     voice_status_item: CheckMenuItem<tauri::Wry>,
     notices_item: CheckMenuItem<tauri::Wry>,
@@ -746,6 +752,7 @@ impl TrayState {
     }
 
     fn sync_menu_checks(&self, prefs: &OverlayPrefs) {
+        let _ = self.friends_item.set_enabled(prefs.visible);
         let _ = self.show_overlay_item.set_checked(prefs.visible);
         let _ = self.voice_status_item.set_checked(prefs.voice_status);
         let _ = self.notices_item.set_checked(prefs.notices);
@@ -845,6 +852,13 @@ pub fn show_main_window(app: &AppHandle) {
 pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayState> {
     let initial_prefs = load_overlay_prefs(app);
     let show_item = MenuItem::with_id(app, "show", "Show", true, None::<&str>)?;
+    let friends_item = MenuItem::with_id(
+        app,
+        "friends_overlay",
+        "Friends overlay",
+        initial_prefs.visible,
+        None::<&str>,
+    )?;
     let popout_map_item =
         MenuItem::with_id(app, "popout_map", "Pop out Gateway map", true, None::<&str>)?;
     let popout_voice_item = MenuItem::with_id(
@@ -979,6 +993,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayState> {
         app,
         &[
             &show_item,
+            &friends_item,
             &popout_map_item,
             &popout_voice_item,
             &toggle_mute_item,
@@ -1000,6 +1015,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayState> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
             "show" => show_main_window(app),
+            "friends_overlay" => crate::spawn_friends_from_tray(app),
             "popout_map" => {
                 crate::spawn_map_popout_from_tray(app);
             }
@@ -1135,6 +1151,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayState> {
         toggle_mute_item,
         toggle_deafen_item,
         leave_voice_item,
+        friends_item,
         show_overlay_item,
         voice_status_item,
         notices_item,

@@ -355,6 +355,58 @@ async fn open_voice_popout(app: tauri::AppHandle, webview: tauri::Webview) -> Re
     run_popout_on_main_thread(app, show_or_open_voice_popout).await
 }
 
+fn friends_page(url: &url::Url) -> bool {
+    is_companion_origin(url)
+        && url.path() == "/friends-overlay"
+        && url.query().is_none()
+        && url.fragment().is_none()
+}
+
+fn show_friends(app: &tauri::AppHandle) -> Result<(), String> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    if !app.state::<TrayState>().current_prefs().visible {
+        return Ok(());
+    }
+    open_or_create_popout(
+        &LOCK,
+        || app.get_webview_window("friends-overlay"),
+        |window| {
+            window.unminimize().map_err(|err| err.to_string())?;
+            window.show().map_err(|err| err.to_string())?;
+            window.set_focus().map_err(|err| err.to_string())
+        },
+        || {
+            let url = format!("{COMPANION_URL}/friends-overlay")
+                .parse()
+                .map_err(|err: url::ParseError| err.to_string())?;
+            // Share the signed-in WebView2 profile without granting the HUD any IPC permissions.
+            WebviewWindowBuilder::new(app, "friends-overlay", WebviewUrl::External(url))
+                .title("Friends · Fated Wilds")
+                .inner_size(440.0, 640.0)
+                .min_inner_size(320.0, 360.0)
+                .additional_browser_args(BROWSER_ARGS)
+                .always_on_top(true)
+                .shadow(false)
+                .background_color(tauri::window::Color(0, 0, 0, 0))
+                .initialization_script("window.__FATED_FRIENDS_OVERLAY__ = true;")
+                .on_navigation(friends_page)
+                .on_new_window(|_, _| NewWindowResponse::Deny)
+                .build()
+                .map(|_| ())
+                .map_err(|err| err.to_string())
+        },
+    )
+}
+
+pub(crate) fn spawn_friends_from_tray(app: &tauri::AppHandle) {
+    let app = app.clone();
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        if let Err(err) = show_friends(&app) {
+            eprintln!("Could not open friends overlay: {err}");
+        }
+    });
+}
+
 pub(crate) fn spawn_map_popout_from_tray(app: &tauri::AppHandle) {
     let app = app.clone();
     let _ = tauri::async_runtime::spawn_blocking(move || {
@@ -820,6 +872,20 @@ mod tests {
     use std::sync::Arc;
     use std::thread;
     use std::time::Duration;
+
+    #[test]
+    fn friends_overlay_only_loads_its_companion_page() {
+        let page = format!("{COMPANION_URL}/friends-overlay");
+        assert!(friends_page(&page.parse().unwrap()));
+        for value in [
+            format!("{page}?other"),
+            format!("{page}/"),
+            format!("{COMPANION_URL}/voice"),
+            "https://example.org/friends-overlay".into(),
+        ] {
+            assert!(!friends_page(&value.parse().unwrap()));
+        }
+    }
 
     #[test]
     fn popout_requests_serialize_and_reuse_the_window() {
