@@ -128,6 +128,7 @@ pub struct PtCarryActionPayload {
 pub enum PtCarryAction {
     Pickup,
     Drop,
+    Toggle,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -1029,7 +1030,7 @@ impl VoiceHotkeys {
 
 fn pickup_conflicts(pickup: &PttCombo, voice_combos: &[Option<PttCombo>; 2]) -> bool {
     let drop_combo = parse_ptt_combo("G").expect("fixed drop binding should parse");
-    pickup.key_vk == drop_combo.key_vk
+    (pickup.key_vk == drop_combo.key_vk && pickup != &drop_combo)
         || voice_combos.iter().flatten().any(|ptt| {
             pickup_combo_overlaps_ptt(pickup, ptt) || pickup_combo_overlaps_ptt(&drop_combo, ptt)
         })
@@ -1052,7 +1053,8 @@ fn configure_pickup_body_state(
         return Err("pickup_body_hotkey_conflict");
     }
     state.configure(key);
-    drop_state.configure(key.map(|_| "G"));
+    // One physical G press must have only one watcher and one request ID.
+    drop_state.configure(key.filter(|key| *key != "G").map(|_| "G"));
     Ok(())
 }
 
@@ -1227,8 +1229,13 @@ fn watcher_loop(app: AppHandle, inner: Arc<(Mutex<PttShared>, Condvar)>) {
         drop(guard);
 
         // Timestamp the press before any potentially blocking WebView calls.
-        let pickup =
-            pickup_body_triggered.then(|| new_pt_carry_action_payload(PtCarryAction::Pickup));
+        let pickup = pickup_body_triggered.then(|| {
+            new_pt_carry_action_payload(if drop_body.is_none() {
+                PtCarryAction::Toggle
+            } else {
+                PtCarryAction::Pickup
+            })
+        });
         let drop_action =
             drop_body_triggered.then(|| new_pt_carry_action_payload(PtCarryAction::Drop));
         emit_voice_transitions(&app, transitions);
@@ -1996,6 +2003,37 @@ mod tests {
         assert!(!encounter_modifiers_match_exactly_with(&combo, |vk| vk
             == 0xA2
             || vk == 0xA1));
+    }
+
+    #[test]
+    fn shared_g_has_one_watcher_and_requires_release_between_toggles() {
+        let mut pickup = GameHotkeyState::new();
+        let mut drop = GameHotkeyState::new();
+        configure_pickup_body_state(&mut pickup, &mut drop, &[None, None], Some("Q")).unwrap();
+        configure_pickup_body_state(&mut pickup, &mut drop, &[None, None], Some("G")).unwrap();
+        assert!(!drop.is_active());
+        assert!(!pickup.poll(true, true, true));
+        for _ in 0..2 {
+            assert!(!pickup.poll(false, false, true));
+            assert!(pickup.poll(true, true, true));
+            assert!(!pickup.poll(true, true, true));
+        }
+        assert_eq!(
+            serde_json::to_value(new_pt_carry_action_payload(PtCarryAction::Toggle)).unwrap()
+                ["action"],
+            "toggle"
+        );
+        for voice in [[parse_ptt_combo("G"), None], [None, parse_ptt_combo("G")]] {
+            assert!(
+                configure_pickup_body_state(&mut pickup, &mut drop, &voice, Some("G")).is_err()
+            );
+        }
+        assert!(
+            configure_pickup_body_state(&mut pickup, &mut drop, &[None, None], Some("Ctrl+G"))
+                .is_err()
+        );
+        configure_pickup_body_state(&mut pickup, &mut drop, &[None, None], None).unwrap();
+        assert!(!pickup.is_active() && !drop.is_active());
     }
 
     #[test]
