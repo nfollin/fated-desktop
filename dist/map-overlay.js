@@ -133,12 +133,21 @@ function addZones(data) {
     ['patrolZones', '#f5e642', '1.8 2'],
   ]) {
     const group = addLayer(key);
-    for (const { lat, lon, radius } of data[key] ?? []) {
-      const { x, y } = projectPoint(lat, lon);
-      group.append(svgNode('circle', {
-        cx: x, cy: y, r: radius / 1000, fill: color, 'fill-opacity': 0.075,
-        stroke: color, 'stroke-dasharray': dash, 'vector-effect': 'non-scaling-stroke',
-      }));
+    for (const { lat, lon, radius, vertices } of data[key] ?? []) {
+      const style = {
+        fill: color, 'fill-opacity': 0.075, stroke: color, 'stroke-dasharray': dash,
+        'vector-effect': 'non-scaling-stroke',
+      };
+      if (vertices) {
+        const points = vertices.map(([x, y]) => {
+          const point = projectPoint(y, x);
+          return point.x + ',' + point.y;
+        });
+        group.append(svgNode('polygon', { ...style, points: points.join(' ') }));
+      } else {
+        const { x, y } = projectPoint(lat, lon);
+        group.append(svgNode('circle', { ...style, cx: x, cy: y, r: radius / 1000 }));
+      }
     }
   }
 }

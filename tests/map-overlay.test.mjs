@@ -38,11 +38,20 @@ test('Gateway HUD aligns terrain, public layers and the self marker', async t =>
   const visible = key => page.locator('[data-layer="' + key + '"]').first().evaluate(
     node => getComputedStyle(node).display !== 'none'
   );
+  const sanctuaries = page.locator('[data-layer="sanctuaries"]');
+  assert.ok(await visible('sanctuaries'));
+  assert.equal(await sanctuaries.locator('circle').count(), 1);
+  assert.equal(Number(await sanctuaries.locator('circle').getAttribute('r')), 6.7733);
+  const outlines = await sanctuaries.locator('polygon').evaluateAll(nodes =>
+    nodes.map(node => ({ count: node.points.length, x: node.points[0].x, y: node.points[0].y })));
+  assert.deepEqual(outlines.map(p => p.count).sort((a,b) => a-b), [4, 4, 64, 64, 64, 64]);
+  assert.ok(outlines.some(p => Math.abs(p.x - 774.846) < 0.001 && Math.abs(p.y - 304.706) < 0.001));
   assert.ok(await visible('bridges'));
   assert.equal(await visible('roads'), false);
-  const layers = { roads: true, bridges: false, patrolZones: true };
+  const layers = { sanctuaries: false, roads: true, bridges: false, patrolZones: true };
   await send({ ...peak, layers });
   assert.equal(await visible('bridges'), false);
+  assert.equal(await visible('sanctuaries'), false);
   assert.ok(await visible('roads'));
   assert.ok(await visible('patrolZones'));
   assert.equal(await page.locator('#map-trail polyline').count(), 0);
