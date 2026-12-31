@@ -132,6 +132,20 @@
       font-weight: 700;
       text-anchor: middle;
     }
+    .group-marker circle {
+      fill: #155a75;
+      stroke: #fff9e8;
+      stroke-width: 1.5;
+    }
+    .group-marker line {
+      stroke: #fff9e8;
+      stroke-width: 1;
+    }
+    .group-marker text {
+      fill: #fff9e8;
+      font: bold 10px system-ui, sans-serif;
+      text-anchor: middle;
+    }
     .self-cone {
       fill: rgba(242, 157, 75, 0.24);
       stroke: rgba(242, 157, 75, 0.6);
@@ -173,6 +187,7 @@
           <g id="map-trail"></g>
           <g id="map-landmarks"></g>
           <g id="map-self"></g>
+          <g id="map-group-members"></g>
         </svg>
         <span class="compass-n" aria-hidden="true">N</span>
       </div>

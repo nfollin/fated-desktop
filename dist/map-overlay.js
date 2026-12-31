@@ -12,6 +12,7 @@ const svgEl = document.getElementById('map-svg');
 const trailLayer = document.getElementById('map-trail');
 const landmarksLayer = document.getElementById('map-landmarks');
 const selfLayer = document.getElementById('map-self');
+const groupLayer = document.getElementById('map-group-members');
 const reducedMotionQuery = typeof window !== 'undefined' ? window.matchMedia?.('(prefers-reduced-motion: reduce)') : null;
 
 let landmarks = [];
@@ -22,6 +23,7 @@ let mapTrail = true;
 let currentState = { status: 'unavailable' };
 let trailSpecies = null;
 let trailPoints = [];
+let groupExpiryTimer;
 
 // Persistent self-marker nodes updated via transform attributes (no DOM thrash).
 let selfNodes = null;
@@ -316,6 +318,56 @@ function renderSelf(x, y, headingDeg, actorHeadingDeg, scale) {
   }
 }
 
+function clearGroupMarkers() {
+  clearTimeout(groupExpiryTimer);
+  delete currentState.group;
+  groupLayer.replaceChildren();
+}
+
+function renderGroupMarkers(scale) {
+  const group = currentState.group;
+  if (!group || group.expiresAtMs <= Date.now()) {
+    if (group) clearGroupMarkers();
+    return;
+  }
+
+  const half = VIEWPORT_PX / 2;
+  const edge = half - 10;
+  const occupied = [{ x: 0, y: 0 }];
+  const markers = [];
+  for (const member of group.members) {
+    const x = (member.x - dispX) / scale;
+    const y = (member.y - dispY) / scale;
+    if (Math.abs(x) > half || Math.abs(y) > half) continue;
+
+    // Keep numbered badges legible when players share the same map cell.
+    for (let i = 0; i < 80; i++) {
+      const radius = 21 * Math.ceil(Math.sqrt(i / 6));
+      const u = Math.max(-edge, Math.min(edge, x + radius * Math.cos(i * 2.4)));
+      const v = Math.max(-edge, Math.min(edge, y + radius * Math.sin(i * 2.4)));
+      if (u < -75 && v < -83) continue; // North indicator.
+      if (occupied.some(point => Math.hypot(point.x - u, point.y - v) < 19)) continue;
+      occupied.push({ x: u, y: v });
+
+      const marker = svgNode('g', {
+        class: 'group-marker',
+        transform: `translate(${member.x} ${member.y}) scale(${scale})`,
+      });
+      const dx = u - x;
+      const dy = v - y;
+      if (Math.hypot(dx, dy) > 1) marker.append(svgNode('line', { x2: dx, y2: dy }));
+      const badge = svgNode('g', { transform: `translate(${dx} ${dy})` });
+      const label = svgNode('text', { y: 3.5 });
+      label.textContent = member.number;
+      badge.append(svgNode('circle', { r: 8.5 }), label);
+      marker.append(badge);
+      markers.push(marker);
+      break;
+    }
+  }
+  groupLayer.replaceChildren(...markers);
+}
+
 function drawFrame(forceLandmarks = false) {
   if (!svgEl) return;
   const clampedZoom = Math.max(1.5, Math.min(12, dispZoom));
@@ -326,6 +378,7 @@ function drawFrame(forceLandmarks = false) {
   svgEl.setAttribute('viewBox', `${vx.toFixed(2)} ${vy.toFixed(2)} ${span.toFixed(2)} ${span.toFixed(2)}`);
   renderLandmarks({ x: dispX, y: dispY }, span, scale, forceLandmarks);
   renderSelf(dispX, dispY, dispHeading, dispActorHeading, scale);
+  renderGroupMarkers(scale);
 }
 
 function stopAnimLoop() {
@@ -450,6 +503,7 @@ function renderMap(forceLandmarks = false) {
 }
 
 function applyMapState(next) {
+  clearGroupMarkers();
   if (!next || next.status !== 'in_game' || !Number.isFinite(next.lat) || !Number.isFinite(next.lon)) {
     currentState = { status: 'unavailable' };
     trailSpecies = null;
@@ -458,6 +512,11 @@ function applyMapState(next) {
     return;
   }
   currentState = next;
+  if (next.group) {
+    const ttl = next.group.expiresAtMs - Date.now();
+    if (ttl > 0 && ttl <= 5000) groupExpiryTimer = setTimeout(clearGroupMarkers, ttl);
+    else clearGroupMarkers();
+  }
   updateLayers(next.layers);
   const pt = projectPoint(next.lat, next.lon);
   if (next.species && trailSpecies && next.species !== trailSpecies) {

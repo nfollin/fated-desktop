@@ -56,6 +56,27 @@ test('Gateway HUD aligns terrain, public layers and the self marker', async t =>
   assert.ok(await visible('patrolZones'));
   assert.equal(await page.locator('#map-trail polyline').count(), 0);
 
+  const members = [{ number: 2, x: 875, y: 260 }, { number: 3, x: 875, y: 260 }];
+  const group = { members, expiresAtMs: Date.now() + 5000 };
+  const markers = page.locator('#map-group-members .group-marker');
+  await send({ ...peak, group });
+  assert.deepEqual(await markers.locator('text').allTextContents(), ['2', '3']);
+  assert.match(await markers.first().getAttribute('transform'), /^translate\(875 260\)/);
+  const badges = await markers.locator('circle').evaluateAll(circles => circles.map(circle => {
+    const { x, y, width } = circle.getBoundingClientRect();
+    return { x, y, width };
+  }));
+  assert.ok(Math.hypot(badges[0].x - badges[1].x, badges[0].y - badges[1].y) > badges[0].width);
+  await send(peak);
+  assert.equal(await markers.count(), 0, 'revocation clears the group while keeping the map active');
+  assert.ok(await card.isVisible());
+  await send({ ...peak, group: { members, expiresAtMs: Date.now() + 500 } });
+  assert.equal(await markers.count(), 2);
+  await markers.first().waitFor({ state: 'detached' });
+  assert.ok(await card.isVisible());
+  await send({ ...peak, group: { members, expiresAtMs: Date.now() - 1 } });
+  assert.equal(await markers.count(), 0, 'replayed native state keeps its original expiration');
+
   await send({ mapZoom: 11 }, 'map-overlay-config');
   await send({ ...peak, lon: 362953, lat: -249441, layers: { ...layers, bridges: true } });
   // This measured vertex of the first span must fall under the player, even at high zoom.
@@ -66,7 +87,10 @@ test('Gateway HUD aligns terrain, public layers and the self marker', async t =>
   });
   assert.ok(onBridge);
   assert.equal(await page.locator('#map-trail polyline').count(), 1);
+  await send({ ...peak, group: { members, expiresAtMs: Date.now() + 5000 } });
+  assert.equal(await markers.count(), 2);
   await send({ status: 'unavailable' });
+  assert.equal(await markers.count(), 0);
   assert.equal(await card.isVisible(), false);
   await send(peak);
   assert.equal(await page.locator('#map-trail polyline').count(), 0);

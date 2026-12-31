@@ -15,6 +15,7 @@ use security::{
 };
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::webview::{NewWindowResponse, PageLoadEvent};
 use tauri::{Emitter, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_opener::OpenerExt;
@@ -50,10 +51,11 @@ pub struct DesktopInfo {
     pub pt_carry_shared_key_supported: bool,
     pub pt_carry_remap_supported: bool,
     pub audio_troubleshooter_supported: bool,
+    pub minimap_group_supported: bool,
     pub pickup_body_hotkey: PickupBodyHotkeyStatus,
 }
 
-fn sanitize_map_state(raw: OverlayMapStatePayload) -> OverlayMapStatePayload {
+fn sanitize_map_state(raw: OverlayMapStatePayload, now_ms: u64) -> OverlayMapStatePayload {
     if raw.status != "in_game" {
         return OverlayMapStatePayload::default();
     }
@@ -88,6 +90,17 @@ fn sanitize_map_state(raw: OverlayMapStatePayload) -> OverlayMapStatePayload {
         species,
         growth,
         layers: raw.layers,
+        group: raw.group.filter(|group| {
+            (1..=5000).contains(&group.expires_at_ms.saturating_sub(now_ms))
+                && (1..=30).contains(&group.members.len())
+                && group.members.iter().all(|member| {
+                    (1..=30).contains(&member.number)
+                        && member.x <= 1200
+                        && member.y <= 1100
+                        && member.x % 5 == 0
+                        && member.y % 5 == 0
+                })
+        }),
     }
 }
 
@@ -434,7 +447,11 @@ fn set_overlay_map_state(
     if !is_companion_origin(&url) {
         return Err("forbidden_origin".to_string());
     }
-    let clean = sanitize_map_state(state);
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|err| err.to_string())?
+        .as_millis() as u64;
+    let clean = sanitize_map_state(state, now_ms);
     let was_in_game = tray.current_map_state().status == "in_game";
     let now_in_game = clean.status == "in_game";
     tray.set_map_state(&clean);
@@ -474,6 +491,7 @@ fn get_desktop_info(
         pt_carry_shared_key_supported: cfg!(windows),
         pt_carry_remap_supported: cfg!(windows),
         audio_troubleshooter_supported: cfg!(windows),
+        minimap_group_supported: true,
         pickup_body_hotkey,
         overlay_available: tray::overlay_available(
             &prefs,
@@ -980,9 +998,11 @@ mod tests {
             pt_carry_shared_key_supported: cfg!(windows),
             pt_carry_remap_supported: cfg!(windows),
             audio_troubleshooter_supported: cfg!(windows),
+            minimap_group_supported: true,
             pickup_body_hotkey: PickupBodyHotkeyStatus::default(),
         })
         .expect("desktop info should serialize");
+        assert_eq!(value["minimapGroupSupported"], true);
         assert_eq!(value["whisperHotkeySupported"], cfg!(windows));
         assert_eq!(
             value["encounterHotkeysSupported"],
@@ -1019,7 +1039,7 @@ mod tests {
     fn map_layers_round_trip_only_geographic_flags() {
         let mut state = serde_json::json!({"status":"in_game", "lat":0, "lon":0});
         let old: OverlayMapStatePayload = serde_json::from_value(state.clone()).unwrap();
-        assert!(sanitize_map_state(old).layers.is_none());
+        assert!(sanitize_map_state(old, 0).layers.is_none());
 
         let layers = serde_json::json!({
             "sanctuaries":true, "migrationZones":true, "patrolZones":false,
@@ -1029,7 +1049,7 @@ mod tests {
         state["layers"] = layers.clone();
         state["layers"]["markers"] = serde_json::json!([{"lat":1, "lon":2}]);
         let raw = serde_json::from_value(state.clone()).unwrap();
-        let clean = serde_json::to_value(sanitize_map_state(raw)).unwrap();
+        let clean = serde_json::to_value(sanitize_map_state(raw, 0)).unwrap();
         assert_eq!(clean["layers"], layers);
 
         state["layers"]["roads"] = serde_json::json!("true");
@@ -1037,20 +1057,47 @@ mod tests {
     }
 
     #[test]
-    fn sanitizes_map_state_and_fails_closed() {
-        let valid = sanitize_map_state(OverlayMapStatePayload {
-            status: "in_game".into(),
-            lat: Some(12000.0),
-            lon: Some(-45000.0),
-            heading_deg: Some(-90.0),
-            actor_heading_deg: Some(405.0),
-            species: Some("Omniraptor\u{202E}".into()),
-            growth: Some(0.65),
-            layers: Some(tray::MapLayers {
-                bridges: true,
-                ..Default::default()
-            }),
+    fn map_group_accepts_only_unexpired_numbered_cells() {
+        let state = serde_json::json!({
+            "status": "in_game", "lat": 0, "lon": 0,
+            "group": {
+                "expiresAtMs": 1100,
+                "members": [{ "number": 2, "x": 550, "y": 560, "displayName": "Private" }]
+            }
         });
+        let raw: OverlayMapStatePayload = serde_json::from_value(state.clone()).unwrap();
+        let clean = serde_json::to_value(sanitize_map_state(raw.clone(), 1000)).unwrap();
+        assert_eq!(
+            clean["group"],
+            serde_json::json!({ "expiresAtMs": 1100, "members": [{ "number": 2, "x": 550, "y": 560 }] })
+        );
+        assert!(sanitize_map_state(raw, 1100).group.is_none());
+
+        let mut off_grid = state;
+        off_grid["group"]["members"][0]["x"] = 551.into();
+        let raw = serde_json::from_value(off_grid).unwrap();
+        assert!(sanitize_map_state(raw, 1000).group.is_none());
+    }
+
+    #[test]
+    fn sanitizes_map_state_and_fails_closed() {
+        let valid = sanitize_map_state(
+            OverlayMapStatePayload {
+                status: "in_game".into(),
+                lat: Some(12000.0),
+                lon: Some(-45000.0),
+                heading_deg: Some(-90.0),
+                actor_heading_deg: Some(405.0),
+                species: Some("Omniraptor\u{202E}".into()),
+                growth: Some(0.65),
+                layers: Some(tray::MapLayers {
+                    bridges: true,
+                    ..Default::default()
+                }),
+                group: None,
+            },
+            0,
+        );
         assert_eq!(valid.status, "in_game");
         assert_eq!(valid.lat, Some(12000.0));
         assert_eq!(valid.lon, Some(-45000.0));
@@ -1060,13 +1107,16 @@ mod tests {
         assert_eq!(valid.growth, Some(0.65));
         assert!(valid.layers.unwrap().bridges);
 
-        let out_of_bounds = sanitize_map_state(OverlayMapStatePayload {
-            status: "in_game".into(),
-            layers: Some(Default::default()),
-            lat: Some(900_000.0),
-            lon: Some(0.0),
-            ..Default::default()
-        });
+        let out_of_bounds = sanitize_map_state(
+            OverlayMapStatePayload {
+                status: "in_game".into(),
+                layers: Some(Default::default()),
+                lat: Some(900_000.0),
+                lon: Some(0.0),
+                ..Default::default()
+            },
+            0,
+        );
         assert_eq!(out_of_bounds.status, "unavailable");
         assert_eq!(out_of_bounds.lat, None);
         assert!(out_of_bounds.layers.is_none());
