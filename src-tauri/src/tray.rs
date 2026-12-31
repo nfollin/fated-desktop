@@ -159,11 +159,11 @@ impl OverlayPrefs {
         if crate::ptt::parse_ptt_combo(&self.forensics_key).is_none() {
             self.forensics_key = "F8".to_string();
         }
-        let drop_key = parse_ptt_combo("G").expect("fixed drop binding should parse");
-        if self.pickup_body_key.as_deref().is_some_and(|key| {
-            crate::ptt::parse_ptt_combo(key)
-                .is_none_or(|combo| combo.key_vk == drop_key.key_vk && combo != drop_key)
-        }) {
+        if self
+            .pickup_body_key
+            .as_deref()
+            .is_some_and(|key| parse_ptt_combo(key).is_none())
+        {
             self.pickup_body_key = None;
         }
         if !matches!(self.message_delivery.as_str(), "auto" | "system") {
@@ -207,16 +207,10 @@ impl OverlayPrefs {
             return Err("encounter_zoom_hotkeys_conflict".into());
         }
         if pickup_body.as_ref().is_some_and(|pickup| {
-            let drop = parse_ptt_combo("G").expect("fixed drop binding should parse");
             exact_combos_overlap(pickup, &forensics)
                 || exact_combos_overlap(pickup, &call_match)
-                || (pickup.key_vk == drop.key_vk && pickup != &drop)
-                || exact_combos_overlap(&drop, &forensics)
-                || exact_combos_overlap(&drop, &call_match)
                 || exact_combo_overlaps_zoom(pickup, &zoom_in, zoom_out.key_vk != 0x6B)
                 || exact_combo_overlaps_zoom(pickup, &zoom_out, zoom_in.key_vk != 0x6D)
-                || exact_combo_overlaps_zoom(&drop, &zoom_in, zoom_out.key_vk != 0x6B)
-                || exact_combo_overlaps_zoom(&drop, &zoom_out, zoom_in.key_vk != 0x6D)
         }) {
             return Err("pickup_body_hotkey_conflict".into());
         }
@@ -1355,7 +1349,7 @@ mod tests {
         );
 
         let reverse_duplicate_pickup = OverlayPrefs {
-            forensics_key: "G".into(),
+            forensics_key: "Q".into(),
             pickup_body_key: Some("Q".into()),
             ..OverlayPrefs::default()
         };
@@ -1364,25 +1358,16 @@ mod tests {
             "pickup_body_hotkey_conflict"
         );
 
-        let pickup_uses_drop_key = OverlayPrefs {
+        let carry_uses_modified_g = OverlayPrefs {
             pickup_body_key: Some("Ctrl+G".into()),
-            ..OverlayPrefs::default()
-        };
-        assert_eq!(
-            pickup_uses_drop_key.validated_for_save().unwrap_err(),
-            "pickup_body_hotkey_conflict"
-        );
-
-        let encounter_uses_reserved_drop_key = OverlayPrefs {
-            pickup_body_key: Some("Q".into()),
             forensics_key: "G".into(),
             ..OverlayPrefs::default()
-        };
+        }
+        .validated_for_save()
+        .expect("an exact carry chord should leave bare G available");
         assert_eq!(
-            encounter_uses_reserved_drop_key
-                .validated_for_save()
-                .unwrap_err(),
-            "pickup_body_hotkey_conflict"
+            carry_uses_modified_g.pickup_body_key.as_deref(),
+            Some("Ctrl+G")
         );
 
         let pickup_over_zoom = OverlayPrefs {
@@ -1482,7 +1467,7 @@ mod tests {
             pickup_body_key: Some("Ctrl+Q".into()),
             ..previous.clone()
         };
-        let ptt_combo = crate::ptt::parse_ptt_combo("G").expect("PTT binding should parse");
+        let ptt_combo = crate::ptt::parse_ptt_combo("Q").expect("PTT binding should parse");
         let mut persisted = false;
 
         let result = commit_overlay_prefs(
@@ -1494,10 +1479,7 @@ mod tests {
                     .as_deref()
                     .and_then(crate::ptt::parse_ptt_combo)
                     .is_some_and(|pickup| {
-                        let drop = crate::ptt::parse_ptt_combo("G")
-                            .expect("fixed drop binding should parse");
                         crate::ptt::pickup_combo_overlaps_ptt(&pickup, &ptt_combo)
-                            || crate::ptt::pickup_combo_overlaps_ptt(&drop, &ptt_combo)
                     });
                 if conflicts {
                     Err("pickup_body_hotkey_conflict".to_string())
