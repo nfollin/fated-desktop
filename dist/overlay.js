@@ -26,7 +26,7 @@ function applyState(s) {
       : muted
         ? 'MUTED'
         : talking
-          ? 'TALKING'
+          ? (s.whispering === true ? 'WHISPERING' : 'TALKING')
           : 'NOT TALKING';
 }
 

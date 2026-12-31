@@ -22,6 +22,8 @@ pub struct VoiceStatePayload {
     pub deafened: bool,
     #[serde(default)]
     pub speaking: bool,
+    #[serde(default)]
+    pub whispering: bool,
 }
 
 // Only visibility flags for public geography may cross into the local HUD.

@@ -62,3 +62,28 @@ test('Gateway HUD aligns terrain, public layers and the self marker', async t =>
   await send(peak);
   assert.equal(await page.locator('#map-trail polyline').count(), 0);
 });
+
+test('voice HUD distinguishes Whisper from normal speech and clears stale activity', async t => {
+  const browser = await chromium.launch({ channel: process.platform === 'win32' ? 'chrome' : undefined });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 240, height: 60 } });
+  await page.addInitScript(() => {
+    window.__TAURI__ = { event: { listen(name, handler) {
+      if (name === 'voice-overlay-state') window.showVoice = handler;
+    } } };
+  });
+  await page.goto(new URL('../dist/overlay.html', import.meta.url).href);
+  const check = async (state, expected) => {
+    await page.evaluate(payload => window.showVoice({ payload }), state);
+    assert.equal(await page.locator('#label').innerText(), expected);
+  };
+  const talk = { connected: true, speaking: true };
+  const whisper = { ...talk, whispering: true };
+  await check(talk, 'TALKING');
+  await check(whisper, 'WHISPERING');
+  await check({ ...whisper, speaking: false }, 'NOT TALKING');
+  await check({ ...whisper, muted: true }, 'MUTED');
+  await check({ ...whisper, deafened: true }, 'DEAFENED');
+  await check({ ...whisper, connected: false }, 'NOT CONNECTED');
+  await check(talk, 'TALKING');
+});
