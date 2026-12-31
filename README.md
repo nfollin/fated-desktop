@@ -14,7 +14,7 @@
 - **Click-Through In-Game Overlays:** Borderless, transparent, always-on-top HUD windows (`set_ignore_cursor_events(true)`) that appear **only while *The Isle* is open and focused** and never intercept mouse clicks or steal focus:
   - **Voice Status Pill:** Live indicator (`NOT CONNECTED`, `NOT TALKING`, `TALKING`, `MUTED`, `DEAFENED`) plus an automatic `NEEDS UPDATE` badge when a new desktop build is published. Placeable in any screen corner (`Top Left`, `Top Right`, `Bottom Left`, `Bottom Right`).
   - **Transient Action & Countdown Notices:** Live-ticking dinosaur storage countdowns, storage voucher codes, and voice-required alerts.
-  - **Top-Right Gateway Mini-Map:** Real-time Gateway terrain view showing your nearest landmark, cardinal heading, camera/actor direction cone, optional movement trail, and in-game zoom hotkeys (`=` / `-` across `1.5×`–`11×`), with **Broadcast Cloak** support to hide location overlays while streaming.
+  - **Top-Right Gateway Mini-Map:** Follow your dinosaur on a north-up view of the 3D map’s Woodland terrain. Changes to roads, bridges, structures, place names, food and zones in the desktop Map tab follow you into the game. The HUD retains your nearest landmark, heading, direction cone, optional trail and zoom hotkeys (`=` / `-` across `1.5×`–`11×`). Broadcast Cloak hides the map.
 - **System Tray & Close Behavior:** Closing the main window follows the **When Closing Window** tray setting. **Exit App** is the default; choose **Minimize to Tray** to keep the app and an active voice session running.
 - **Verified One-Click Updates:** Periodically checks `https://fatedwilds.com/voice-config.json`, verifies the installer's binary header and full `SHA-256` digest, and runs a passive Windows Installer upgrade (`msiexec /i ... /passive`).
 - **Locked Origin & EAC-Safe Design:** All native Tauri commands and microphone access are restricted strictly to `https://fatedwilds.com`. No global `SetWindowsHookEx` keyboard hooks, no DLL injection, no graphics API hooks, and no game memory reads or writes.
@@ -221,6 +221,9 @@ cd fated-desktop
 # Install locked CLI dependencies without running lifecycle scripts
 npm ci --ignore-scripts
 
+# Check the mini-map with synthetic game events (installed Chrome on Windows)
+node --test tests/map-overlay.test.mjs
+
 # Run the Rust unit test suite (PTT state machine, URL/origin security, overlay sanitization, updater SHA-256/header checks)
 cargo test --manifest-path src-tauri/Cargo.toml
 
@@ -253,8 +256,9 @@ fated-desktop/
 │   ├── index.html                 # Minimal local fallback shell
 │   ├── overlay.html / overlay.js  # Voice status pill & transient action/countdown notice HUD
 │   ├── map-overlay.html / .js     # Top-right Gateway mini-map HUD
-│   ├── gateway-data.json          # Gateway landmark coordinates for the local mini-map
-│   └── gateway-terrain-hd.jpg     # Gateway terrain map texture
+│   ├── gateway-data.json          # Gateway landmarks, summit and zones
+│   ├── gateway-reference.json     # Public routes, structures and resources
+│   └── gateway-woodland.jpg       # North-up render of the 3D terrain
 ├── src-tauri/
 │   ├── capabilities/
 │   │   ├── fated-remote.json      # Grants desktop bridge commands strictly to https://fatedwilds.com/*

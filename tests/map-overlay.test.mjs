@@ -1,0 +1,64 @@
+import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
+import test from 'node:test';
+import { chromium } from 'playwright-core';
+
+test('Gateway HUD aligns terrain, public layers and the self marker', async t => {
+  const browser = await chromium.launch({ channel: process.platform === 'win32' ? 'chrome' : undefined });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ reducedMotion: 'reduce' });
+  await page.route('**/*', route => {
+    const url = new URL(route.request().url());
+    assert.equal(url.origin, 'http://hud.local');
+    return route.fulfill({ path: fileURLToPath(new URL('../dist' + url.pathname, import.meta.url)) });
+  });
+  await page.addInitScript(() => {
+    window.listeners = {};
+    window.__TAURI__ = { event: { listen: (name, fn) => { window.listeners[name] = fn; } } };
+  });
+  await page.goto('http://hud.local/map-overlay.html');
+  const send = (payload, name = 'map-overlay-state') =>
+    page.evaluate(([name, payload]) => window.listeners[name]({ payload }), [name, payload]);
+  const card = page.locator('#map-card');
+  assert.equal(await card.isVisible(), false);
+  await page.locator('[data-layer="roads"]').waitFor({ state: 'attached' });
+
+  const peak = { status: 'in_game', lat: -292000, lon: 276000, headingDeg: 0 };
+  await send(peak);
+  assert.equal(await page.locator('#map-loc').innerText(), 'Summit · E');
+  const terrain = await page.locator('#map-svg image').evaluate(async node => {
+    const image = new Image();
+    image.src = node.href.baseVal;
+    await image.decode();
+    return [node.x, node.y, node.width, node.height].map(v => v.baseVal.value)
+      .concat(image.naturalWidth, image.naturalHeight);
+  });
+  assert.deepEqual(terrain, [0, 0, 1200, 1100, 3600, 3300]);
+  assert.equal(await page.locator('#map-self > g').getAttribute('transform'), 'translate(876.00 258.00)');
+  const visible = key => page.locator('[data-layer="' + key + '"]').first().evaluate(
+    node => getComputedStyle(node).display !== 'none'
+  );
+  assert.ok(await visible('bridges'));
+  assert.equal(await visible('roads'), false);
+  const layers = { roads: true, bridges: false, patrolZones: true };
+  await send({ ...peak, layers });
+  assert.equal(await visible('bridges'), false);
+  assert.ok(await visible('roads'));
+  assert.ok(await visible('patrolZones'));
+  assert.equal(await page.locator('#map-trail polyline').count(), 0);
+
+  await send({ mapZoom: 11 }, 'map-overlay-config');
+  await send({ ...peak, lon: 362953, lat: -249441, layers: { ...layers, bridges: true } });
+  // This measured vertex of the first span must fall under the player, even at high zoom.
+  const onBridge = await page.locator('[data-layer="bridges"] path').last().evaluate(path => {
+    const player = document.querySelector('.self-core').getBoundingClientRect();
+    const center = new DOMPoint(player.x + player.width / 2, player.y + player.height / 2);
+    return path.isPointInStroke(center.matrixTransform(path.getScreenCTM().inverse()));
+  });
+  assert.ok(onBridge);
+  assert.equal(await page.locator('#map-trail polyline').count(), 1);
+  await send({ status: 'unavailable' });
+  assert.equal(await card.isVisible(), false);
+  await send(peak);
+  assert.equal(await page.locator('#map-trail polyline').count(), 0);
+});
