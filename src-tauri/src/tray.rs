@@ -43,6 +43,20 @@ pub struct MapLayers {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct MapMember {
+    pub number: u8,
+    pub x: u16,
+    pub y: u16,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MapGroup {
+    pub expires_at_ms: u64,
+    pub members: Vec<MapMember>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct OverlayMapStatePayload {
     pub status: String,
@@ -60,6 +74,8 @@ pub struct OverlayMapStatePayload {
     pub growth: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub layers: Option<MapLayers>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group: Option<MapGroup>,
 }
 
 impl Default for OverlayMapStatePayload {
@@ -73,6 +89,7 @@ impl Default for OverlayMapStatePayload {
             species: None,
             growth: None,
             layers: None,
+            group: None,
         }
     }
 }
