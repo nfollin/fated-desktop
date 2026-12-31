@@ -24,6 +24,22 @@ pub struct VoiceStatePayload {
     pub speaking: bool,
 }
 
+// Only visibility flags for public geography may cross into the local HUD.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MapLayers {
+    pub sanctuaries: bool,
+    pub migration_zones: bool,
+    pub patrol_zones: bool,
+    pub roads: bool,
+    pub bridges: bool,
+    pub structures: bool,
+    pub place_names: bool,
+    pub fruits: bool,
+    pub vegetables: bool,
+    pub mushrooms: bool,
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct OverlayMapStatePayload {
@@ -40,6 +56,8 @@ pub struct OverlayMapStatePayload {
     pub species: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub growth: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub layers: Option<MapLayers>,
 }
 
 impl Default for OverlayMapStatePayload {
@@ -52,6 +70,7 @@ impl Default for OverlayMapStatePayload {
             actor_heading_deg: None,
             species: None,
             growth: None,
+            layers: None,
         }
     }
 }

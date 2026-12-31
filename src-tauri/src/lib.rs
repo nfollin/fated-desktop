@@ -87,6 +87,7 @@ fn sanitize_map_state(raw: OverlayMapStatePayload) -> OverlayMapStatePayload {
         actor_heading_deg: norm_deg(raw.actor_heading_deg),
         species,
         growth,
+        layers: raw.layers,
     }
 }
 
@@ -1015,6 +1016,27 @@ mod tests {
     }
 
     #[test]
+    fn map_layers_round_trip_only_geographic_flags() {
+        let mut state = serde_json::json!({"status":"in_game", "lat":0, "lon":0});
+        let old: OverlayMapStatePayload = serde_json::from_value(state.clone()).unwrap();
+        assert!(sanitize_map_state(old).layers.is_none());
+
+        let layers = serde_json::json!({
+            "sanctuaries":true, "migrationZones":true, "patrolZones":false,
+            "roads":true, "bridges":false, "structures":true, "placeNames":false,
+            "fruits":true, "vegetables":false, "mushrooms":true
+        });
+        state["layers"] = layers.clone();
+        state["layers"]["markers"] = serde_json::json!([{"lat":1, "lon":2}]);
+        let raw = serde_json::from_value(state.clone()).unwrap();
+        let clean = serde_json::to_value(sanitize_map_state(raw)).unwrap();
+        assert_eq!(clean["layers"], layers);
+
+        state["layers"]["roads"] = serde_json::json!("true");
+        assert!(serde_json::from_value::<OverlayMapStatePayload>(state).is_err());
+    }
+
+    #[test]
     fn sanitizes_map_state_and_fails_closed() {
         let valid = sanitize_map_state(OverlayMapStatePayload {
             status: "in_game".into(),
@@ -1024,6 +1046,10 @@ mod tests {
             actor_heading_deg: Some(405.0),
             species: Some("Omniraptor\u{202E}".into()),
             growth: Some(0.65),
+            layers: Some(tray::MapLayers {
+                bridges: true,
+                ..Default::default()
+            }),
         });
         assert_eq!(valid.status, "in_game");
         assert_eq!(valid.lat, Some(12000.0));
@@ -1032,14 +1058,17 @@ mod tests {
         assert_eq!(valid.actor_heading_deg, Some(45.0));
         assert_eq!(valid.species.as_deref(), Some("Omniraptor"));
         assert_eq!(valid.growth, Some(0.65));
+        assert!(valid.layers.unwrap().bridges);
 
         let out_of_bounds = sanitize_map_state(OverlayMapStatePayload {
             status: "in_game".into(),
+            layers: Some(Default::default()),
             lat: Some(900_000.0),
             lon: Some(0.0),
             ..Default::default()
         });
         assert_eq!(out_of_bounds.status, "unavailable");
         assert_eq!(out_of_bounds.lat, None);
+        assert!(out_of_bounds.layers.is_none());
     }
 }

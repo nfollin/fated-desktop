@@ -103,6 +103,92 @@ function nearestLandmark(pt) {
   return best;
 }
 
+// Static paths stay in world space while the viewport follows the player.
+const geography = document.getElementById('map-geography');
+const defaults = { sanctuaries: true, migrationZones: true, bridges: true, structures: true };
+let layers = defaults;
+const details = [];
+
+function updateLayers(next = defaults) {
+  const changed = Object.keys({ ...layers, ...next }).some(key => next[key] !== layers[key]);
+  layers = next;
+  if (!changed) return;
+  for (const group of geography.children) {
+    group.style.display = layers[group.dataset.layer] ? '' : 'none';
+  }
+  lastLandmarkSpan = -1;
+}
+
+function addLayer(key) {
+  const group = svgNode('g', { 'data-layer': key });
+  group.style.display = layers[key] ? '' : 'none';
+  geography.append(group);
+  return group;
+}
+
+function addZones(data) {
+  for (const [key, color, dash] of [
+    ['sanctuaries', '#ef913d', 'none'],
+    ['migrationZones', '#ad8adc', '5 3'],
+    ['patrolZones', '#f5e642', '1.8 2'],
+  ]) {
+    const group = addLayer(key);
+    for (const { lat, lon, radius } of data[key] ?? []) {
+      const { x, y } = projectPoint(lat, lon);
+      group.append(svgNode('circle', {
+        cx: x, cy: y, r: radius / 1000, fill: color, 'fill-opacity': 0.075,
+        stroke: color, 'stroke-dasharray': dash, 'vector-effect': 'non-scaling-stroke',
+      }));
+    }
+  }
+}
+
+function addRoutes(ref) {
+  for (const [key, paths, color, width, dash] of [
+    ['roads', ref.roads, '#f2e2b8', 1, 'none'],
+    ['structures', ref.walls, '#bc7855', 1.4, 'none'],
+    ['bridges', ref.tunnels, '#ead2a9', 1.5, '3 2'],
+    ['bridges', ref.bridges, '#ffe1a2', 2.4, 'none'],
+  ]) {
+    const group = addLayer(key);
+    const d = paths.map(path => 'M' + path.map(([lon, lat]) => {
+      const { x, y } = projectPoint(lat, lon);
+      return x + ',' + y;
+    }).join(' ')).join('');
+    const attrs = { d, fill: 'none', 'stroke-linecap': 'round', 'stroke-linejoin': 'round',
+      'stroke-dasharray': dash, 'vector-effect': 'non-scaling-stroke' };
+    group.append(
+      svgNode('path', { ...attrs, stroke: '#211c19aa', 'stroke-width': width + 1.5 }),
+      svgNode('path', { ...attrs, stroke: color, 'stroke-width': width }),
+    );
+  }
+}
+
+const foodSymbols = {
+  fruits: ['#dc9e80', 'M0 3C-5 0 -3 -4 0 -2C3 -4 5 0 0 3ZM0 -2Q1 -5 3 -4L0 -2Z'],
+  vegetables: ['#b6bd81', 'M0 -4L3 -1L2 3H-2L-3 -1Z'],
+  mushrooms: ['#d9c18e', 'M-4 0C-3 -5 3 -5 4 0Z M-1 0H1V3H-1Z'],
+};
+
+async function loadDetails() {
+  try {
+    const response = await fetch('gateway-reference.json');
+    if (!response.ok) return;
+    const ref = await response.json();
+    addRoutes(ref);
+    for (const key of ['structures', 'placeNames', ...Object.keys(foodSymbols)]) {
+      for (const p of ref[key === 'placeNames' ? 'areas' : key]) {
+        const { x, y } = projectPoint(p.lat, p.lon);
+        if (!foodSymbols[key] && landmarks.some(lm => lm.x === x && lm.y === y)) continue;
+        details.push({ x, y, key, name: p.name, category: key === 'structures' ? 'structure' : 'region' });
+      }
+    }
+    renderMap(true);
+  } catch {
+    // The self marker, trail and terrain work independently of optional layers.
+  }
+}
+
 function renderLandmarks(pt, span, scale, force = false) {
   if (!landmarksLayer) return;
   if (
@@ -117,22 +203,41 @@ function renderLandmarks(pt, span, scale, force = false) {
   lastLandmarkCenterY = pt.y;
   lastLandmarkSpan = span;
   landmarksLayer.replaceChildren();
-  const half = span * 0.65;
-  for (const lm of landmarks) {
-    if (Math.abs(lm.x - pt.x) > half || Math.abs(lm.y - pt.y) > half) continue;
+  const half = span * 0.55;
+  const visible = [...landmarks, ...details].filter(lm =>
+    (!lm.key || layers[lm.key]) && Math.abs(lm.x - pt.x) <= half && Math.abs(lm.y - pt.y) <= half
+  );
+  // Reserve every symbol before placing names, even those drawn later.
+  const boxes = visible.map(lm => ({
+    x: (lm.x - pt.x) / scale, y: (lm.y - pt.y) / scale, width: 5, height: 5,
+  }));
+  for (const lm of visible) {
     const g = svgNode('g', { transform: `translate(${lm.x.toFixed(2)} ${lm.y.toFixed(2)})` });
     const inner = svgNode('g', { transform: `scale(${scale.toFixed(4)})` });
     let shape;
-    if (lm.category === 'water') {
+    const food = foodSymbols[lm.key];
+    if (food) {
+      shape = svgNode('path', { fill: food[0], d: food[1], stroke: '#141210', 'stroke-width': 1 });
+    } else if (lm.category === 'water') {
       shape = svgNode('circle', { r: 4, class: 'landmark-shape water' });
     } else if (lm.category === 'structure') {
       shape = svgNode('rect', { x: -3.5, y: -3.5, width: 7, height: 7, class: 'landmark-shape structure' });
     } else {
       shape = svgNode('path', { d: 'M 0 -5 L 5 0 L 0 5 L -5 0 Z', class: 'landmark-shape' });
     }
-    const label = svgNode('text', { x: 0, y: -8, class: 'landmark-label' });
-    label.textContent = lm.name;
-    inner.append(shape, label);
+    inner.append(shape);
+    // Prefer the main landmarks and leave room around the heading and compass.
+    const x = (lm.x - pt.x) / scale;
+    const y = (lm.y - pt.y) / scale - 12;
+    const width = lm.name.length * 3.2 + 3;
+    if (!food && Math.abs(x) + width < VIEWPORT_PX / 2 && Math.abs(y) < VIEWPORT_PX / 2 - 8 &&
+        !(x - width < -85 && y < -85) && !(Math.abs(x) < width + 20 && Math.abs(y) < 21) &&
+        !boxes.some(b => Math.abs(b.x - x) < width + b.width && Math.abs(b.y - y) < b.height + 7)) {
+      const label = svgNode('text', { x: 0, y: -8, class: 'landmark-label' });
+      label.textContent = lm.name;
+      inner.append(label);
+      boxes.push({ x, y, width, height: 7 });
+    }
     g.append(inner);
     landmarksLayer.append(g);
   }
@@ -344,6 +449,7 @@ function applyMapState(next) {
     return;
   }
   currentState = next;
+  updateLayers(next.layers);
   const pt = projectPoint(next.lat, next.lon);
   if (next.species && trailSpecies && next.species !== trailSpecies) {
     trailPoints = [];
@@ -382,6 +488,7 @@ async function loadLandmarks() {
     if (!resp.ok) return;
     const data = await resp.json();
     if (!Array.isArray(data?.landmarks)) return;
+    addZones(data);
     landmarks = data.landmarks
       .filter(lm => lm && typeof lm.name === 'string' && Number.isFinite(lm.lat) && Number.isFinite(lm.lon))
       .map(lm => {
@@ -394,7 +501,7 @@ async function loadLandmarks() {
   }
 }
 
-void loadLandmarks();
+void loadLandmarks().then(loadDetails);
 
 if (window.__TAURI__?.event?.listen) {
   window.__TAURI__.event.listen('map-overlay-state', ev => applyMapState(ev?.payload));
