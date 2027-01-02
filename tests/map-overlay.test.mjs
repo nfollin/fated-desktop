@@ -21,6 +21,7 @@ test('Gateway HUD aligns terrain, public layers and the self marker', async t =>
     page.evaluate(([name, payload]) => window.listeners[name]({ payload }), [name, payload]);
   const card = page.locator('#map-card');
   assert.equal(await card.isVisible(), false);
+  assert.equal(await page.locator('body').evaluate(node => getComputedStyle(node).pointerEvents), 'none');
   await page.locator('[data-layer="roads"]').waitFor({ state: 'attached' });
 
   const peak = { status: 'in_game', lat: -292000, lon: 276000, headingDeg: 0 };

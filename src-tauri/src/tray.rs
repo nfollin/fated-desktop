@@ -116,6 +116,7 @@ pub struct OverlayPrefs {
     pub map_trail: bool,
     pub broadcast_cloak: bool,
     pub corner: String,
+    pub map_corner: String,
     pub map_zoom: f64,
     pub zoom_in_key: String,
     pub zoom_out_key: String,
@@ -136,6 +137,7 @@ impl Default for OverlayPrefs {
             map_trail: true,
             broadcast_cloak: false,
             corner: "top-left".to_string(),
+            map_corner: "top-right".to_string(),
             map_zoom: 3.5,
             zoom_in_key: "Equal".to_string(),
             zoom_out_key: "Minus".to_string(),
@@ -155,6 +157,12 @@ impl OverlayPrefs {
             "top-left" | "top-right" | "bottom-left" | "bottom-right"
         ) {
             self.corner = "top-left".to_string();
+        }
+        if !matches!(
+            self.map_corner.as_str(),
+            "top-left" | "top-right" | "bottom-left" | "bottom-right"
+        ) {
+            self.map_corner = "top-right".to_string();
         }
         if !self.map_zoom.is_finite() {
             self.map_zoom = 3.5;
@@ -416,6 +424,53 @@ fn map_zoom_enabled(prefs: &OverlayPrefs) -> bool {
     prefs.visible && prefs.map && !prefs.broadcast_cloak
 }
 
+fn clamped_map_position(
+    area_left: i32,
+    area_top: i32,
+    area_width: u32,
+    area_height: u32,
+    window_width: u32,
+    window_height: u32,
+    corner: &str,
+    scale: f64,
+    voice_height: Option<u32>,
+) -> PhysicalPosition<i32> {
+    let left = i64::from(area_left);
+    let top = i64::from(area_top);
+    let width = i64::from(area_width);
+    let height = i64::from(area_height);
+    let map_width = i64::from(window_width);
+    let map_height = i64::from(window_height);
+    let margin = (16.0 * scale).round().max(0.0) as i64;
+    let top_margin = (38.0 * scale).round().max(0.0) as i64;
+    let gap = (8.0 * scale).round().max(0.0) as i64;
+    let occupied_height = voice_height.map(i64::from).unwrap_or(0);
+    let is_right = matches!(corner, "top-right" | "bottom-right");
+    let is_bottom = matches!(corner, "bottom-left" | "bottom-right");
+    let right_edge = left + width;
+    let bottom_edge = top + height;
+    let max_left = (right_edge - map_width).max(left);
+    let max_top = (bottom_edge - map_height).max(top);
+    let x = if is_right {
+        right_edge - map_width - margin
+    } else {
+        left + margin
+    }
+    .clamp(left, max_left);
+    let y = if is_bottom {
+        bottom_edge
+            - map_height
+            - margin
+            - occupied_height
+            - if voice_height.is_some() { gap } else { 0 }
+    } else {
+        top + top_margin + occupied_height + if voice_height.is_some() { gap } else { 0 }
+    }
+    .clamp(top, max_top);
+
+    PhysicalPosition::new(x as i32, y as i32)
+}
+
 pub fn effective_overlay_visibility(prefs: &OverlayPrefs, game_open: bool) -> (bool, bool) {
     if !game_open || !prefs.visible {
         return (false, false);
@@ -543,9 +598,6 @@ fn try_apply_overlay_prefs(app: &AppHandle, prefs: &OverlayPrefs) -> Result<(), 
         "map_overlay_visibility_failed",
     )?;
     let scale = native_result(map_overlay.scale_factor(), "map_overlay_scale_failed")?;
-    let margin = (16.0 * scale).round() as i32;
-    let top_margin = (38.0 * scale).round() as i32;
-    let gap = (8.0 * scale).round() as i32;
     let map_size = native_result(map_overlay.outer_size(), "map_overlay_size_failed")?;
     let monitor = native_result(
         map_overlay
@@ -555,15 +607,24 @@ fn try_apply_overlay_prefs(app: &AppHandle, prefs: &OverlayPrefs) -> Result<(), 
     )?
     .ok_or_else(|| "map_overlay_monitor_unavailable".to_string())?;
     let area = monitor.work_area();
-    let right_x = area.position.x + area.size.width as i32 - map_size.width as i32 - margin;
-    let extra_top = if voice_visible && prefs.corner == "top-right" {
-        size.height as i32 + gap
+    let voice_height = if voice_visible && prefs.corner == prefs.map_corner {
+        Some(size.height)
     } else {
-        0
+        None
     };
-    let top_y = area.position.y + top_margin + extra_top;
+    let position = clamped_map_position(
+        area.position.x,
+        area.position.y,
+        area.size.width,
+        area.size.height,
+        map_size.width,
+        map_size.height,
+        &prefs.map_corner,
+        scale,
+        voice_height,
+    );
     native_result(
-        map_overlay.set_position(PhysicalPosition::new(right_x, top_y)),
+        map_overlay.set_position(position),
         "map_overlay_position_failed",
     )?;
     native_result(
@@ -600,6 +661,7 @@ pub struct TrayState {
     map_item: CheckMenuItem<tauri::Wry>,
     broadcast_cloak_item: CheckMenuItem<tauri::Wry>,
     corner_items: [(&'static str, CheckMenuItem<tauri::Wry>); 4],
+    map_position_items: [(&'static str, CheckMenuItem<tauri::Wry>); 4],
     close_behavior_items: [(&'static str, CheckMenuItem<tauri::Wry>); 2],
     update_item: MenuItem<tauri::Wry>,
     tray: TrayIcon<tauri::Wry>,
@@ -776,6 +838,9 @@ impl TrayState {
         for (id, item) in &self.corner_items {
             let _ = item.set_checked(*id == prefs.corner);
         }
+        for (id, item) in &self.map_position_items {
+            let _ = item.set_checked(*id == prefs.map_corner);
+        }
         for (id, item) in &self.close_behavior_items {
             let _ = item.set_checked(*id == prefs.close_behavior);
         }
@@ -842,6 +907,12 @@ impl TrayState {
     pub fn set_overlay_corner(&self, app: &AppHandle, corner: &str) {
         let mut next = self.current_prefs();
         next.corner = corner.to_string();
+        let _ = self.set_prefs(app, next, true);
+    }
+
+    pub fn set_map_corner(&self, app: &AppHandle, corner: &str) {
+        let mut next = self.current_prefs();
+        next.map_corner = corner.to_string();
         let _ = self.set_prefs(app, next, true);
     }
 
@@ -916,7 +987,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayState> {
     let map_item = CheckMenuItem::with_id(
         app,
         "overlay_map",
-        "Top-Right Mini-Map",
+        "Gateway Mini-Map",
         true,
         initial_prefs.map,
         None::<&str>,
@@ -978,6 +1049,51 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayState> {
         true,
         &[&corner_tl, &corner_tr, &corner_bl, &corner_br],
     )?;
+    let map_tl = CheckMenuItem::with_id(
+        app,
+        "map_top_left",
+        "Top Left",
+        true,
+        initial_prefs.map_corner == "top-left",
+        None::<&str>,
+    )?;
+    let map_tr = CheckMenuItem::with_id(
+        app,
+        "map_top_right",
+        "Top Right",
+        true,
+        initial_prefs.map_corner == "top-right",
+        None::<&str>,
+    )?;
+    let map_bl = CheckMenuItem::with_id(
+        app,
+        "map_bottom_left",
+        "Bottom Left",
+        true,
+        initial_prefs.map_corner == "bottom-left",
+        None::<&str>,
+    )?;
+    let map_br = CheckMenuItem::with_id(
+        app,
+        "map_bottom_right",
+        "Bottom Right",
+        true,
+        initial_prefs.map_corner == "bottom-right",
+        None::<&str>,
+    )?;
+    let map_reset = MenuItem::with_id(
+        app,
+        "map_reset",
+        "Reset Mini-Map to Top Right",
+        true,
+        None::<&str>,
+    )?;
+    let map_position_menu = Submenu::with_items(
+        app,
+        "Mini-Map Position",
+        true,
+        &[&map_tl, &map_tr, &map_bl, &map_br, &map_reset],
+    )?;
     let close_to_tray = CheckMenuItem::with_id(
         app,
         "close_to_tray",
@@ -1017,6 +1133,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayState> {
             &show_overlay_item,
             &elements_menu,
             &corner_menu,
+            &map_position_menu,
             &close_behavior_menu,
             &separator,
             &update_item,
@@ -1109,6 +1226,26 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayState> {
                     tray.set_overlay_corner(app, "bottom-right");
                 }
             }
+            "map_top_left" => {
+                if let Some(tray) = app.try_state::<TrayState>() {
+                    tray.set_map_corner(app, "top-left");
+                }
+            }
+            "map_top_right" | "map_reset" => {
+                if let Some(tray) = app.try_state::<TrayState>() {
+                    tray.set_map_corner(app, "top-right");
+                }
+            }
+            "map_bottom_left" => {
+                if let Some(tray) = app.try_state::<TrayState>() {
+                    tray.set_map_corner(app, "bottom-left");
+                }
+            }
+            "map_bottom_right" => {
+                if let Some(tray) = app.try_state::<TrayState>() {
+                    tray.set_map_corner(app, "bottom-right");
+                }
+            }
             "close_to_tray" => {
                 if let Some(tray) = app.try_state::<TrayState>() {
                     tray.set_close_behavior(app, "tray");
@@ -1178,6 +1315,12 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayState> {
             ("bottom-left", corner_bl),
             ("bottom-right", corner_br),
         ],
+        map_position_items: [
+            ("top-left", map_tl),
+            ("top-right", map_tr),
+            ("bottom-left", map_bl),
+            ("bottom-right", map_br),
+        ],
         close_behavior_items: [("tray", close_to_tray), ("exit", close_to_exit)],
         update_item,
         tray,
@@ -1201,6 +1344,7 @@ mod tests {
         assert!(sanitized.map_trail);
         assert!(!sanitized.broadcast_cloak);
         assert_eq!(sanitized.corner, "top-right");
+        assert_eq!(sanitized.map_corner, "top-right");
         assert_eq!(sanitized.map_zoom, 3.5);
         assert_eq!(sanitized.zoom_in_key, "Equal");
         assert_eq!(sanitized.zoom_out_key, "Minus");
@@ -1217,6 +1361,7 @@ mod tests {
             map_trail: false,
             broadcast_cloak: false,
             corner: "center".into(),
+            map_corner: "center".into(),
             map_zoom: 999.0,
             zoom_in_key: "Enter".into(),
             zoom_out_key: "Equal".into(),
@@ -1228,6 +1373,7 @@ mod tests {
         }
         .sanitized();
         assert_eq!(invalid.corner, "top-left");
+        assert_eq!(invalid.map_corner, "top-right");
         assert_eq!(invalid.map_zoom, 12.0);
         assert_eq!(invalid.zoom_in_key, "Equal");
         assert_eq!(invalid.zoom_out_key, "Minus");
@@ -1258,6 +1404,64 @@ mod tests {
         }
         .sanitized();
         assert_eq!(tray_pref.close_behavior, "tray");
+    }
+
+    #[test]
+    fn map_position_clamps_each_corner_inside_the_monitor_work_area() {
+        let cases = [
+            ("top-left", -1904, 138),
+            ("top-right", -276, 138),
+            ("bottom-left", -1904, 784),
+            ("bottom-right", -276, 784),
+        ];
+        for (corner, expected_x, expected_y) in cases {
+            let position =
+                clamped_map_position(-1920, 100, 1920, 1080, 260, 380, corner, 1.0, None);
+            assert_eq!(
+                position,
+                PhysicalPosition::new(expected_x, expected_y),
+                "{corner}"
+            );
+            assert!(
+                position.x >= -1920 && position.x + 260 <= 0,
+                "{corner} x bounds"
+            );
+            assert!(
+                position.y >= 100 && position.y + 380 <= 1180,
+                "{corner} y bounds"
+            );
+        }
+    }
+
+    #[test]
+    fn map_corner_preferences_round_trip_and_default_for_legacy_files() {
+        let prefs = OverlayPrefs {
+            map_corner: "bottom-left".into(),
+            ..OverlayPrefs::default()
+        };
+        let encoded = serde_json::to_string(&prefs).expect("serialize map position");
+        let decoded: OverlayPrefs =
+            serde_json::from_str(&encoded).expect("deserialize map position");
+        assert_eq!(decoded.map_corner, "bottom-left");
+
+        let legacy: OverlayPrefs =
+            serde_json::from_str(r#"{"visible":true}"#).expect("deserialize legacy prefs");
+        assert_eq!(legacy.map_corner, "top-right");
+    }
+
+    #[test]
+    fn map_position_clamps_oversized_windows_to_work_area_origin() {
+        let position =
+            clamped_map_position(-120, 40, 200, 100, 400, 250, "bottom-right", 1.0, None);
+        assert_eq!(position, PhysicalPosition::new(-120, 40));
+    }
+
+    #[test]
+    fn map_position_leaves_room_for_voice_when_both_use_the_same_corner() {
+        let top = clamped_map_position(0, 0, 1920, 1080, 260, 380, "top-right", 1.0, Some(48));
+        assert_eq!(top, PhysicalPosition::new(1644, 94));
+        let bottom = clamped_map_position(0, 0, 1920, 1080, 260, 380, "bottom-left", 1.0, Some(48));
+        assert_eq!(bottom, PhysicalPosition::new(16, 628));
     }
 
     #[test]

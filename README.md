@@ -14,7 +14,7 @@
 - **Click-Through In-Game Overlays:** Borderless, transparent, always-on-top HUD windows (`set_ignore_cursor_events(true)`) that appear **only while *The Isle* is open and focused** and never intercept mouse clicks or steal focus:
   - **Voice Status Pill:** Live indicator (`NOT CONNECTED`, `NOT TALKING`, `TALKING`, `MUTED`, `DEAFENED`) plus an automatic `NEEDS UPDATE` badge when a new desktop build is published. Placeable in any screen corner (`Top Left`, `Top Right`, `Bottom Left`, `Bottom Right`).
   - **Transient Action & Countdown Notices:** Live-ticking dinosaur storage countdowns, storage voucher codes, and voice-required alerts.
-  - **Top-Right Gateway Mini-Map:** Follow your dinosaur on a north-up view of the 3D map’s Woodland terrain. Changes to roads, bridges, structures, place names, food and zones in the desktop Map tab follow you into the game. The HUD retains your nearest landmark, heading, direction cone, optional trail and zoom hotkeys (`=` / `-` across `1.5×`–`11×`). Broadcast Cloak hides the map.
+  - **Gateway Mini-Map:** Follow your dinosaur on a north-up view of the 3D map’s Woodland terrain. Changes to roads, bridges, structures, place names, food and zones in the desktop Map tab follow you into the game. The HUD retains your nearest landmark, heading, direction cone, optional trail and zoom hotkeys (`=` / `-` across `1.5×`–`11×`). Choose its screen corner in Account or the tray menu. Broadcast Cloak hides the map.
 - **System Tray & Close Behavior:** Closing the main window follows the **When Closing Window** tray setting. **Exit App** is the default; choose **Minimize to Tray** to keep the app and an active voice session running.
 - **Verified One-Click Updates:** Periodically checks `https://fatedwilds.com/voice-config.json`, verifies the installer's binary header and full `SHA-256` digest, and runs a passive Windows Installer upgrade (`msiexec /i ... /passive`).
 - **Locked Origin & EAC-Safe Design:** All native Tauri commands and microphone access are restricted strictly to `https://fatedwilds.com`. No global `SetWindowsHookEx` keyboard hooks, no DLL injection, no graphics API hooks, and no game memory reads or writes.
@@ -163,13 +163,14 @@ Overlays automatically show when *The Isle* (`TheIsleClient-Win64-Shipping.exe`)
 | **Show In-Game Overlays** | Enabled | Master visibility switch for all in-game overlay windows |
 | **Voice Status** | Enabled | Shows `NOT CONNECTED`, `NOT TALKING`, `TALKING`, `MUTED`, or `DEAFENED` |
 | **Action Notices** | Enabled | Shows live-ticking storage countdowns, voucher codes, and voice warnings |
-| **Top-Right Mini-Map** | Enabled | Shows the Gateway mini-map, nearest landmark, heading cone, and zoom level |
+| **Gateway Mini-Map** | Enabled | Shows the Gateway mini-map, nearest landmark, heading cone, and zoom level. It stays click-through while you play. |
+| **Mini-Map Position** | `Top Right` | Choose any screen corner in **Account → In-Game Overlays** or from the system tray. **Reset Mini-Map to Top Right** restores the default; your choice follows your Steam account. |
 | **Mini-Map Trail** | Enabled | Draws a short breadcrumb trail behind your dinosaur on the mini-map (resets on species change) |
 | **Call-Match / Forensics** | `F7` / `F8` | Set the keys in Account. Both work with the companion in the background and the overlay hidden while The Isle has focus. |
 | **Broadcast Cloak** | Disabled | Hides the live mini-map and location overlays while streaming (*Account settings*) |
 | **Silence & report** | F9 or Shift+R | While joined to Voice and The Isle is focused, silence incoming audio and send a report. Existing active bindings take priority. These keys also work in game chat. |
 | **Pteranodon carry** | Off (G suggested) | Enable the shortcut in **Account**. Keep *The Isle* focused with the companion running in the background. Tap G near an eligible passenger, then release and press G again to drop. You can also bind a separate pickup key. |
-| **Voice Overlay Corner** | `Top Left` | Positions the Voice & Notices HUD (`Top Left`, `Top Right`, `Bottom Left`, `Bottom Right`; stacks cleanly above the mini-map when set to `Top Right`) |
+| **Voice Overlay Corner** | `Top Left` | Positions the Voice & Notices HUD (`Top Left`, `Top Right`, `Bottom Left`, `Bottom Right`; stacks clear of the mini-map when both use the same corner) |
 | **Mini-Map Zoom In / Out** | `=` / `-` | Steps mini-map zoom across `1.5×`, `2.25×`, `3.5×` *(default)*, `5×`, `7.5×`, and `11×` while *The Isle* is focused (`Numpad +` / `Numpad -` also work with default `=` / `-` bindings) |
 
 After switching back to The Isle, release any held gameplay shortcut and press it again. The companion checks game focus on each input cycle, independently of the overlay refresh. Map zoom requires the mini-map to be enabled and Broadcast Cloak off. Push-to-talk follows your voice settings.
@@ -182,8 +183,9 @@ After switching back to The Isle, release any held gameplay shortcut and press i
   - **Show** — Restore and focus the main companion window
   - **Toggle Mute** / **Toggle Deafen** / **Leave Voice** *(enabled while connected to voice)*
   - **Show In-Game Overlays** — Master overlay toggle
-  - **Overlay Elements** — Individual checkboxes for *Voice Status*, *Action Notices*, and *Top-Right Mini-Map*
+  - **Overlay Elements** — Individual checkboxes for *Voice Status*, *Action Notices*, and *Gateway Mini-Map*
   - **Voice Overlay Corner** — *Top Left*, *Top Right*, *Bottom Left*, *Bottom Right*
+  - **Mini-Map Position** — *Top Left*, *Top Right*, *Bottom Left*, *Bottom Right*, or **Reset Mini-Map to Top Right**
   - **When Closing Window** — **Exit App** (default) or **Minimize to Tray**
   - **Up to Date** / **Needs Update — Reinstall vX.Y.Z** — Trigger verified in-app update
   - **Quit** — Disconnect and exit **Fated Wilds** completely
@@ -255,7 +257,7 @@ fated-desktop/
 ├── dist/                          # Local static assets bundled for click-through HUD windows
 │   ├── index.html                 # Minimal local fallback shell
 │   ├── overlay.html / overlay.js  # Voice status pill & transient action/countdown notice HUD
-│   ├── map-overlay.html / .js     # Top-right Gateway mini-map HUD
+│   ├── map-overlay.html / .js     # Gateway mini-map HUD
 │   ├── gateway-data.json          # Gateway landmarks, summit and zones
 │   ├── gateway-reference.json     # Public routes, structures and resources
 │   └── gateway-woodland.jpg       # North-up render of the 3D terrain
@@ -303,7 +305,7 @@ fated-desktop/
 - **In-game overlays are not showing:**
   - Overlays intentionally hide whenever *The Isle* (`TheIsleClient-Win64-Shipping.exe`) is not the focused foreground window—click back into *The Isle* to view them.
   - Set *The Isle*'s video display mode to **Windowed Fullscreen (Borderless)** rather than exclusive fullscreen.
-  - Right-click **Fated Wilds** in the system tray and verify **Show In-Game Overlays** and the desired **Overlay Elements** (*Voice Status*, *Action Notices*, *Top-Right Mini-Map*) are checked.
+  - Right-click **Fated Wilds** in the system tray and verify **Show In-Game Overlays** and the desired **Overlay Elements** (*Voice Status*, *Action Notices*, *Gateway Mini-Map*) are checked. Use **Mini-Map Position** to choose a corner or reset it to the top right.
   - If only the mini-map is hidden, check your **Account** settings to ensure **Broadcast Cloak** is turned off (and that your character is spawned in-game on Gateway).
 - **Microphone is silent or unavailable:**
   - Open **Windows Settings → Privacy & security → Microphone** and ensure both **Microphone access** and **Let desktop apps access your microphone** are enabled.
