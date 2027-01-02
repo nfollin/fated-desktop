@@ -150,6 +150,33 @@
       stroke: #141210;
       stroke-width: 1.2;
     }
+    #map-editor:not([hidden]) {
+      pointer-events: auto;
+      display: flex;
+      flex-direction: column;
+      position: absolute;
+      inset: 0 0 10px 16px;
+      border: 2px solid #93dfbd;
+      border-radius: 8px;
+      overflow: hidden;
+      background: #102421;
+      color: #f6fff9;
+      font: 600 13px "Segoe UI", sans-serif;
+    }
+    body:has(#map-editor:not([hidden])) .wrap { visibility: hidden; }
+    #map-handle {
+      flex: 1;
+      display: grid;
+      place-items: center;
+      cursor: grab;
+      background: linear-gradient(#0b211c42, #0b211c87), url(gateway-woodland.jpg) center/cover;
+    }
+    #map-handle:active { cursor: grabbing; }
+    #map-handle span { padding: 8px 12px; background: #102421eb; border-radius: 6px; }
+    #map-editor footer { display: flex; gap: 8px; padding: 8px; }
+    #map-editor button { flex: 1; font: inherit; border: 1px solid #63837a; border-radius: 5px; height: 34px; background: transparent; color: inherit; cursor: pointer; }
+    #map-editor #map-lock { color: #102421; background: #93dfbd; }
+    #map-editor button:hover { border-color: white; }
   </style>
 </head>
 <body>
@@ -178,6 +205,13 @@
       </div>
     </div>
   </div>
+  <section id="map-editor" aria-label="Mini-map position" hidden>
+    <div id="map-handle"><span role="status">✥  Drag to move</span></div>
+    <footer>
+      <button type="button" id="map-cancel">Cancel</button>
+      <button type="button" id="map-lock">Lock</button>
+    </footer>
+  </section>
   <script src="map-overlay.js"></script>
 </body>
 </html>

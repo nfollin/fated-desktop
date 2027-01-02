@@ -97,3 +97,35 @@ test('voice HUD distinguishes Whisper from normal speech and clears stale activi
   await check({ ...whisper, connected: false }, 'NOT CONNECTED');
   await check(talk, 'TALKING');
 });
+
+test('only unlocked map preview handles drag, lock and cancel', async t => {
+  const browser = await chromium.launch({ channel: process.platform === 'win32' ? 'chrome' : undefined });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 248, height: 276 } });
+  await page.route('**/*', route => route.fulfill({
+    path: fileURLToPath(new URL('../dist' + new URL(route.request().url()).pathname, import.meta.url))
+  }));
+  await page.addInitScript(() => {
+    window.calls = [];
+    window.listeners = {};
+    window.__TAURI__ = {
+      event: { listen: (name, fn) => { window.listeners[name] = fn; } },
+      core: { invoke: (cmd, args) => window.calls.push([cmd, args.action]) },
+    };
+  });
+  await page.goto('http://hud.local/map-overlay.html');
+  const edit = payload => page.evaluate(payload => window.listeners['map-edit']({ payload }), payload);
+  const editor = page.locator('#map-editor');
+  assert.equal(await editor.isVisible(), false);
+  await edit(true);
+  assert.equal(await editor.isVisible(), true);
+  assert.equal(await page.locator('.wrap').isVisible(), false);
+  await page.locator('#map-handle').click();
+  await page.getByRole('button', { name: 'Lock' }).click();
+  await edit(false);
+  assert.equal(await editor.isVisible(), false);
+  await edit(true);
+  await page.getByRole('button', { name: 'Cancel' }).click();
+  await edit(false);
+  assert.deepEqual(await page.evaluate(() => window.calls), ['drag', 'lock', 'cancel'].map(a => ['edit_map_position', a]));
+});

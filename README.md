@@ -164,11 +164,11 @@ Overlays automatically show when *The Isle* (`TheIsleClient-Win64-Shipping.exe`)
 | **Voice Status** | Enabled | Shows `NOT CONNECTED`, `NOT TALKING`, `TALKING`, `MUTED`, or `DEAFENED` |
 | **Action Notices** | Enabled | Shows live-ticking storage countdowns, voucher codes, and voice warnings |
 | **Gateway Mini-Map** | Enabled | Shows the Gateway mini-map, nearest landmark, heading cone, and zoom level. It stays click-through while you play. |
-| **Mini-Map Position** | `Top Right` | Choose any screen corner in **Account → In-Game Overlays** or from the system tray. **Reset Mini-Map to Top Right** restores the default; your choice follows your Steam account. |
+| **Mini-Map Position** | `Top Right` | Choose any screen corner in **Account → Overlays & Hotkeys** or from the system tray. **Reset Mini-Map to Top Right** restores the default; your choice follows your Steam account. Use **Unlock Mini-Map** in the tray, drag the preview and select **Lock** to save a custom position on this PC. |
 | **Mini-Map Trail** | Enabled | Draws a short breadcrumb trail behind your dinosaur on the mini-map (resets on species change) |
 | **Call-Match / Forensics** | `F7` / `F8` | Set the keys in Account. Both work with the companion in the background and the overlay hidden while The Isle has focus. |
 | **Broadcast Cloak** | Disabled | Hides the live mini-map and location overlays while streaming (*Account settings*) |
-| **Silence & report** | F9 or Shift+R | While joined to Voice and The Isle is focused, silence incoming audio and send a report. Existing active bindings take priority. These keys also work in game chat. |
+| **Silence & report** | F9 or Shift+R | While joined to Voice and The Isle is focused, silence incoming audio and send a report. Existing active bindings take priority. These keys also work in game chat. Rebind both keys in **Account → Overlays & Hotkeys**. |
 | **Pteranodon carry** | Off (G suggested) | Enable the shortcut in **Account**. Keep *The Isle* focused with the companion running in the background. Tap G near an eligible passenger, then release and press G again to drop. You can also bind a separate pickup key. |
 | **Voice Overlay Corner** | `Top Left` | Positions the Voice & Notices HUD (`Top Left`, `Top Right`, `Bottom Left`, `Bottom Right`; stacks clear of the mini-map when both use the same corner) |
 | **Mini-Map Zoom In / Out** | `=` / `-` | Steps mini-map zoom across `1.5×`, `2.25×`, `3.5×` *(default)*, `5×`, `7.5×`, and `11×` while *The Isle* is focused (`Numpad +` / `Numpad -` also work with default `=` / `-` bindings) |

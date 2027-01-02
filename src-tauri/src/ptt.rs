@@ -587,6 +587,7 @@ pub struct PttController {
 struct ReportHotkeys {
     target: Option<&'static str>,
     keys: [GameHotkeyState; 2],
+    bindings: Option<[String; 2]>,
 }
 
 impl ReportHotkeys {
@@ -600,8 +601,27 @@ impl ReportHotkeys {
         }
         self.target = next;
         self.keys = Default::default();
-        for (key, binding) in self.keys.iter_mut().zip(["F9", "Shift+R"]) {
+        let bindings = self
+            .bindings
+            .as_ref()
+            .map(|b| b.each_ref().map(String::as_str))
+            .unwrap_or(["F9", "Shift+R"]);
+        for (key, binding) in self.keys.iter_mut().zip(bindings) {
             key.configure(connected.then_some(binding));
+        }
+    }
+
+    fn rebind(&mut self, bindings: [&str; 2]) {
+        if self
+            .bindings
+            .as_ref()
+            .is_some_and(|b| b.each_ref().map(String::as_str) == bindings)
+        {
+            return;
+        }
+        self.bindings = Some(bindings.map(str::to_owned));
+        if let Some(label) = self.target.take() {
+            self.set_connected(label, true);
         }
     }
 
@@ -664,6 +684,14 @@ impl PttController {
         };
         emit_voice_transitions(app, transitions);
         Ok(())
+    }
+
+    pub fn configure_report_keys(&self, keys: [&str; 2]) {
+        let (lock, cvar) = &*self.inner;
+        if let Ok(mut shared) = lock.lock() {
+            shared.report.rebind(keys);
+            cvar.notify_all();
+        }
     }
 
     pub fn set_report_connected(&self, label: &str, connected: bool) {
@@ -1132,7 +1160,15 @@ fn watcher_loop(app: AppHandle, inner: Arc<(Mutex<PttShared>, Condvar)>) {
         }
         // An existing game binding wins. Keep tracking the primary key through
         // a conflict so a modifier change cannot report a held key.
-        let report_triggered = if report_target.is_some() && guard.report.target == report_target {
+        let report_triggered = if report_target.is_some()
+            && guard.report.target == report_target
+            && guard
+                .report
+                .keys
+                .each_ref()
+                .map(GameHotkeyState::current_combo)
+                == report_combos
+        {
             let conflicts = std::array::from_fn(|i| {
                 if !report_samples[i].1 {
                     return false;
@@ -1682,6 +1718,14 @@ mod tests {
 
     #[test]
     fn report_keys_require_voice_game_focus_and_a_fresh_unclaimed_press() {
+        let mut custom = ReportHotkeys::default();
+        custom.rebind(["Ctrl+J", "F6"]);
+        custom.set_connected("main", true);
+        assert_eq!(custom.keys[0].current_combo(), parse_ptt_combo("Ctrl+J"));
+        custom.rebind(["F2", "Shift+T"]);
+        assert_eq!(custom.keys[1].current_combo(), parse_ptt_combo("Shift+T"));
+        custom.set_connected("main", false);
+        assert_eq!(custom.keys[1].current_combo(), None);
         let mut keys = ReportHotkeys::default();
         let up = [(false, false); 2];
         let down = [(true, true), (false, false)];
