@@ -179,17 +179,34 @@ fn set_overlay_prefs(
     app: tauri::AppHandle,
     webview: tauri::Webview,
     tray: tauri::State<'_, TrayState>,
-    prefs: OverlayPrefs,
+    prefs: serde_json::Value,
 ) -> Result<OverlayPrefs, String> {
     let url = webview.url().map_err(|err| err.to_string())?;
     if !is_companion_origin(&url) {
         return Err("forbidden_origin".to_string());
     }
+    let prefs = preserve_legacy_map_corner(prefs, &tray.current_prefs())?;
     if let Some(ptt) = app.try_state::<PttController>() {
         ptt.validate_pickup_body_hotkey(prefs.pickup_body_key.as_deref())
             .map_err(str::to_string)?;
     }
     tray.set_prefs(&app, prefs, false)
+}
+
+fn preserve_legacy_map_corner(
+    mut incoming: serde_json::Value,
+    current: &OverlayPrefs,
+) -> Result<OverlayPrefs, String> {
+    let object = incoming
+        .as_object_mut()
+        .ok_or_else(|| "invalid_overlay_prefs".to_string())?;
+    if !object.contains_key("mapCorner") {
+        object.insert(
+            "mapCorner".to_string(),
+            serde_json::Value::String(current.map_corner.clone()),
+        );
+    }
+    serde_json::from_value(incoming).map_err(|err| format!("invalid_overlay_prefs: {err}"))
 }
 
 pub(crate) const BROWSER_ARGS: &str =
@@ -871,6 +888,23 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_desktop_preferences_preserve_the_saved_map_corner() {
+        let current = OverlayPrefs {
+            map_corner: "bottom-left".into(),
+            ..OverlayPrefs::default()
+        };
+        let legacy = serde_json::json!({ "visible": false, "map": true });
+        let parsed = preserve_legacy_map_corner(legacy, &current)
+            .expect("legacy desktop settings should still parse");
+        assert_eq!(parsed.map_corner, "bottom-left");
+
+        let explicit = serde_json::json!({ "mapCorner": "bottom-right" });
+        let parsed = preserve_legacy_map_corner(explicit, &current)
+            .expect("explicit mini-map position should parse");
+        assert_eq!(parsed.map_corner, "bottom-right");
+    }
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Arc;
     use std::thread;
