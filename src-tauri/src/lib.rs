@@ -50,6 +50,7 @@ pub struct DesktopInfo {
     pub pt_carry_shared_key_supported: bool,
     pub pt_carry_remap_supported: bool,
     pub audio_troubleshooter_supported: bool,
+    pub map_corner_position_supported: bool,
     pub pickup_body_hotkey: PickupBodyHotkeyStatus,
 }
 
@@ -491,6 +492,7 @@ fn get_desktop_info(
         pt_carry_shared_key_supported: cfg!(windows),
         pt_carry_remap_supported: cfg!(windows),
         audio_troubleshooter_supported: cfg!(windows),
+        map_corner_position_supported: cfg!(windows),
         pickup_body_hotkey,
         overlay_available: tray::overlay_available(
             &prefs,
@@ -1014,6 +1016,7 @@ mod tests {
             pt_carry_shared_key_supported: cfg!(windows),
             pt_carry_remap_supported: cfg!(windows),
             audio_troubleshooter_supported: cfg!(windows),
+            map_corner_position_supported: cfg!(windows),
             pickup_body_hotkey: PickupBodyHotkeyStatus::default(),
         })
         .expect("desktop info should serialize");
@@ -1033,6 +1036,10 @@ mod tests {
         );
         assert_eq!(
             value["audioTroubleshooterSupported"],
+            serde_json::Value::Bool(cfg!(windows))
+        );
+        assert_eq!(
+            value["mapCornerPositionSupported"],
             serde_json::Value::Bool(cfg!(windows))
         );
         assert!(value.get("audio_troubleshooter_supported").is_none());
