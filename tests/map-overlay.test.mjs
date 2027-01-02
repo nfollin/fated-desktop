@@ -47,6 +47,15 @@ test('Gateway HUD aligns terrain, public layers and the self marker', async t =>
     nodes.map(node => ({ count: node.points.length, x: node.points[0].x, y: node.points[0].y })));
   assert.deepEqual(outlines.map(p => p.count).sort((a,b) => a-b), [4, 4, 64, 64, 64, 64]);
   assert.ok(outlines.some(p => Math.abs(p.x - 774.846) < 0.001 && Math.abs(p.y - 304.706) < 0.001));
+  const migrations = page.locator('[data-layer="migrationZones"]');
+  assert.deepEqual(
+    await migrations.locator('circle').evaluateAll(nodes => nodes.map(node => Number(node.getAttribute('r')))),
+    [62.591, 70, 88.939, 85.224],
+  );
+  const edges = await migrations.locator('polygon').evaluateAll(nodes =>
+    nodes.map(node => [node.points.length, node.points[0].x, node.points[0].y]));
+  assert.deepEqual(edges.map(p => p[0]), [4, 4, 64, 64, 4, 4, 64]);
+  assert.ok(Math.abs(edges[3][1] - 527.808) < 0.001 && Math.abs(edges[3][2] - 475.327) < 0.001);
   assert.ok(await visible('bridges'));
   assert.equal(await visible('roads'), false);
   const layers = { sanctuaries: false, roads: true, bridges: false, patrolZones: true };
