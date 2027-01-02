@@ -51,6 +51,7 @@ pub struct DesktopInfo {
     pub pt_carry_remap_supported: bool,
     pub audio_troubleshooter_supported: bool,
     pub map_corner_position_supported: bool,
+    pub customizable_shortcuts: bool,
     pub pickup_body_hotkey: PickupBodyHotkeyStatus,
 }
 
@@ -493,6 +494,7 @@ fn get_desktop_info(
         pt_carry_remap_supported: cfg!(windows),
         audio_troubleshooter_supported: cfg!(windows),
         map_corner_position_supported: cfg!(windows),
+        customizable_shortcuts: cfg!(windows),
         pickup_body_hotkey,
         overlay_available: tray::overlay_available(
             &prefs,
@@ -743,6 +745,7 @@ pub fn run() {
             get_overlay_prefs,
             set_overlay_prefs,
             set_overlay_map_state,
+            tray::edit_map_position,
             open_map_popout,
             open_voice_popout,
             check_desktop_update,
@@ -1017,6 +1020,7 @@ mod tests {
             pt_carry_remap_supported: cfg!(windows),
             audio_troubleshooter_supported: cfg!(windows),
             map_corner_position_supported: cfg!(windows),
+            customizable_shortcuts: cfg!(windows),
             pickup_body_hotkey: PickupBodyHotkeyStatus::default(),
         })
         .expect("desktop info should serialize");

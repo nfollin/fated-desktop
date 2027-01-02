@@ -122,6 +122,9 @@ pub struct OverlayPrefs {
     pub zoom_out_key: String,
     pub call_match_key: String,
     pub forensics_key: String,
+    pub report_key: Option<String>,
+    pub report_alt_key: Option<String>,
+    pub retrace_key: Option<String>,
     pub pickup_body_key: Option<String>,
     pub message_delivery: String,
     pub close_behavior: String,
@@ -143,6 +146,9 @@ impl Default for OverlayPrefs {
             zoom_out_key: "Minus".to_string(),
             call_match_key: "F7".to_string(),
             forensics_key: "F8".to_string(),
+            report_key: None,
+            report_alt_key: None,
+            retrace_key: None,
             pickup_body_key: None,
             message_delivery: "auto".to_string(),
             close_behavior: "tray".to_string(),
@@ -209,6 +215,15 @@ impl OverlayPrefs {
         self.zoom_out_key = canonicalize_binding(&self.zoom_out_key, "zoomOutKey")?;
         self.forensics_key = canonicalize_binding(&self.forensics_key, "forensicsKey")?;
         self.call_match_key = canonicalize_binding(&self.call_match_key, "callMatchKey")?;
+        for (key, field) in [
+            (&mut self.report_key, "reportKey"),
+            (&mut self.report_alt_key, "reportAltKey"),
+            (&mut self.retrace_key, "retraceKey"),
+        ] {
+            if let Some(binding) = key {
+                *binding = canonicalize_binding(binding, field)?;
+            }
+        }
         self.pickup_body_key = self
             .pickup_body_key
             .as_deref()
@@ -367,6 +382,9 @@ fn sanitize_loaded_preferences(prefs: OverlayPrefs) -> OverlayPrefs {
         zoom_out_key: defaults.zoom_out_key,
         forensics_key: defaults.forensics_key,
         call_match_key: defaults.call_match_key,
+        report_key: None,
+        report_alt_key: None,
+        retrace_key: None,
         pickup_body_key: None,
         ..prefs
     }
@@ -377,7 +395,10 @@ fn save_overlay_prefs(app: &AppHandle, prefs: &OverlayPrefs) -> Result<(), Strin
     save_overlay_prefs_at_path(&path, prefs)
 }
 
-fn save_overlay_prefs_at_path(path: &std::path::Path, prefs: &OverlayPrefs) -> Result<(), String> {
+fn save_overlay_prefs_at_path(
+    path: &std::path::Path,
+    prefs: &impl Serialize,
+) -> Result<(), String> {
     let parent = path
         .parent()
         .ok_or_else(|| "overlay_prefs_path_unavailable".to_string())?;
@@ -418,6 +439,70 @@ fn save_overlay_prefs_at_path(path: &std::path::Path, prefs: &OverlayPrefs) -> R
     }
 
     Err("overlay_prefs_temp_name_exhausted".into())
+}
+
+// The tray's free placement belongs to this PC. Steam still synchronizes the
+// corner preset, and a different preset relinquishes the local placement.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct MapPlacement {
+    monitor: Option<String>,
+    corner: String,
+    x: f64,
+    y: f64,
+}
+
+fn placement_path(app: &AppHandle) -> Option<PathBuf> {
+    prefs_path(app).map(|p| p.with_file_name("mini-map-position.json"))
+}
+
+fn load_placement(app: &AppHandle, corner: &str) -> Option<MapPlacement> {
+    let saved: MapPlacement = serde_json::from_slice(&fs::read(placement_path(app)?).ok()?).ok()?;
+    (saved.corner == corner && (0.0..=1.0).contains(&saved.x) && (0.0..=1.0).contains(&saved.y))
+        .then_some(saved)
+}
+
+fn fraction(pos: i32, origin: i32, size: u32, window: u32) -> f64 {
+    let travel = size.saturating_sub(window).max(1);
+    ((f64::from(pos) - f64::from(origin)) / f64::from(travel)).clamp(0.0, 1.0)
+}
+
+fn pixel(fraction: f64, origin: i32, size: u32, window: u32) -> i32 {
+    (f64::from(origin) + fraction.clamp(0.0, 1.0) * f64::from(size.saturating_sub(window))).round()
+        as i32
+}
+
+#[tauri::command]
+pub fn edit_map_position(window: tauri::WebviewWindow, action: String) -> Result<(), String> {
+    if window.label() != "map-overlay" {
+        return Err("wrong_window".into());
+    }
+    let app = window.app_handle();
+    let tray = app.state::<TrayState>();
+    if !tray.editing_map.load(Ordering::Acquire) {
+        return Err("map_locked".into());
+    }
+    match action.as_str() {
+        "drag" => native_result(window.start_dragging(), "drag_map"),
+        "lock" => {
+            let pos = native_result(window.outer_position(), "map_position")?;
+            let size = native_result(window.outer_size(), "map_size")?;
+            let monitor =
+                native_result(window.current_monitor(), "map_monitor")?.ok_or("no_monitor")?;
+            let area = monitor.work_area();
+            tray.save_placement(
+                app,
+                Some(MapPlacement {
+                    monitor: monitor.name().cloned(),
+                    corner: tray.current_prefs().map_corner,
+                    x: fraction(pos.x, area.position.x, area.size.width, size.width),
+                    y: fraction(pos.y, area.position.y, area.size.height, size.height),
+                }),
+            )?;
+            tray.finish_edit(app)
+        }
+        "cancel" => tray.finish_edit(app),
+        _ => Err("unknown_map_action".into()),
+    }
 }
 
 fn map_zoom_enabled(prefs: &OverlayPrefs) -> bool {
@@ -523,6 +608,10 @@ fn try_apply_overlay_prefs(app: &AppHandle, prefs: &OverlayPrefs) -> Result<(), 
             &prefs.zoom_in_key,
             &prefs.zoom_out_key,
         );
+        ptt.configure_report_keys([
+            prefs.report_key.as_deref().unwrap_or("F9"),
+            prefs.report_alt_key.as_deref().unwrap_or("Shift+R"),
+        ]);
         ptt.configure_encounter_hotkeys(true, true, &prefs.forensics_key, &prefs.call_match_key);
         ptt.configure_pickup_body_hotkey(prefs.pickup_body_key.as_deref())
             .map_err(str::to_string)?;
@@ -582,6 +671,19 @@ fn try_apply_overlay_prefs(app: &AppHandle, prefs: &OverlayPrefs) -> Result<(), 
         "overlay_config_dispatch_failed",
     )?;
 
+    let state = app.try_state::<TrayState>();
+    if let Some(tray) = &state {
+        if tray.editing_map.load(Ordering::Acquire) {
+            if map_zoom_enabled(prefs) && tray.current_prefs().map_corner == prefs.map_corner {
+                return Ok(());
+            }
+            tray.end_edit(app)?;
+        }
+    }
+    let placement = state
+        .as_ref()
+        .and_then(|tray| tray.placement.lock().unwrap().clone())
+        .filter(|saved| saved.corner == prefs.map_corner);
     let has_live_map = app
         .try_state::<TrayState>()
         .map(|t| t.current_map_state().status == "in_game")
@@ -606,23 +708,41 @@ fn try_apply_overlay_prefs(app: &AppHandle, prefs: &OverlayPrefs) -> Result<(), 
         "map_overlay_monitor_failed",
     )?
     .ok_or_else(|| "map_overlay_monitor_unavailable".to_string())?;
+    let monitor = placement
+        .as_ref()
+        .and_then(|saved| {
+            let name = saved.monitor.as_ref()?;
+            map_overlay
+                .available_monitors()
+                .ok()?
+                .into_iter()
+                .find(|m| m.name() == Some(name))
+        })
+        .unwrap_or(monitor);
     let area = monitor.work_area();
     let voice_height = if voice_visible && prefs.corner == prefs.map_corner {
         Some(size.height)
     } else {
         None
     };
-    let position = clamped_map_position(
-        area.position.x,
-        area.position.y,
-        area.size.width,
-        area.size.height,
-        map_size.width,
-        map_size.height,
-        &prefs.map_corner,
-        scale,
-        voice_height,
-    );
+    let position = if let Some(saved) = placement {
+        PhysicalPosition::new(
+            pixel(saved.x, area.position.x, area.size.width, map_size.width),
+            pixel(saved.y, area.position.y, area.size.height, map_size.height),
+        )
+    } else {
+        clamped_map_position(
+            area.position.x,
+            area.position.y,
+            area.size.width,
+            area.size.height,
+            map_size.width,
+            map_size.height,
+            &prefs.map_corner,
+            scale,
+            voice_height,
+        )
+    };
     native_result(
         map_overlay.set_position(position),
         "map_overlay_position_failed",
@@ -643,6 +763,9 @@ fn try_apply_overlay_prefs(app: &AppHandle, prefs: &OverlayPrefs) -> Result<(), 
 }
 
 pub struct TrayState {
+    editing_map: AtomicBool,
+    placement: Mutex<Option<MapPlacement>>,
+    edit_map_item: MenuItem<tauri::Wry>,
     connected: AtomicBool,
     quitting: AtomicBool,
     game_foreground: AtomicBool,
@@ -838,8 +961,18 @@ impl TrayState {
         for (id, item) in &self.corner_items {
             let _ = item.set_checked(*id == prefs.corner);
         }
+        let editing = self.editing_map.load(Ordering::Acquire);
+        let _ = self
+            .edit_map_item
+            .set_enabled(editing || map_zoom_enabled(prefs));
+        let _ = self.edit_map_item.set_text(if editing {
+            "Cancel Move"
+        } else {
+            "Unlock Mini-Map"
+        });
+        let custom = self.placement.lock().unwrap().is_some();
         for (id, item) in &self.map_position_items {
-            let _ = item.set_checked(*id == prefs.map_corner);
+            let _ = item.set_checked(!custom && *id == prefs.map_corner);
         }
         for (id, item) in &self.close_behavior_items {
             let _ = item.set_checked(*id == prefs.close_behavior);
@@ -863,6 +996,11 @@ impl TrayState {
             |prefs| try_apply_overlay_prefs(app, prefs),
             |prefs| save_overlay_prefs(app, prefs),
         )?;
+        if self.current_prefs().map_corner != saved.map_corner
+            && self.placement.lock().unwrap().is_some()
+        {
+            let _ = self.save_placement(app, None);
+        }
         *self.prefs.lock().expect("prefs lock poisoned") = saved.clone();
         self.sync_menu_checks(&saved);
         if emit_main {
@@ -910,8 +1048,66 @@ impl TrayState {
         let _ = self.set_prefs(app, next, true);
     }
 
+    fn save_placement(
+        &self,
+        app: &AppHandle,
+        placement: Option<MapPlacement>,
+    ) -> Result<(), String> {
+        let path = placement_path(app).ok_or("map_position_path")?;
+        save_overlay_prefs_at_path(&path, &placement)?;
+        *self.placement.lock().unwrap() = placement;
+        Ok(())
+    }
+
+    fn end_edit(&self, app: &AppHandle) -> Result<(), String> {
+        let window = app
+            .get_webview_window("map-overlay")
+            .ok_or("map_unavailable")?;
+        native_result(window.set_ignore_cursor_events(true), "map_click_through")?;
+        self.editing_map.store(false, Ordering::Release);
+        let _ = app.emit_to("map-overlay", "map-edit", false);
+        let prefs = self.current_prefs();
+        self.sync_menu_checks(&prefs);
+        Ok(())
+    }
+
+    fn finish_edit(&self, app: &AppHandle) -> Result<(), String> {
+        self.end_edit(app)?;
+        try_apply_overlay_prefs(app, &self.current_prefs())
+    }
+
+    fn toggle_map_edit(&self, app: &AppHandle) {
+        if self.editing_map.load(Ordering::Acquire) {
+            let _ = self.finish_edit(app);
+            return;
+        }
+        let Some(window) = app.get_webview_window("map-overlay") else {
+            return;
+        };
+        if !map_zoom_enabled(&self.current_prefs()) {
+            return;
+        }
+        self.editing_map.store(true, Ordering::Release);
+        if app.emit_to("map-overlay", "map-edit", true).is_err()
+            || window.set_ignore_cursor_events(false).is_err()
+            || window.show().is_err()
+        {
+            let _ = self.finish_edit(app);
+            return;
+        }
+        self.sync_menu_checks(&self.current_prefs());
+    }
+
     pub fn set_map_corner(&self, app: &AppHandle, corner: &str) {
         let mut next = self.current_prefs();
+        if self.editing_map.load(Ordering::Acquire) {
+            let _ = self.finish_edit(app);
+        }
+        if next.map_corner == corner && self.placement.lock().unwrap().is_some() {
+            if self.save_placement(app, None).is_err() {
+                return;
+            }
+        }
         next.map_corner = corner.to_string();
         let _ = self.set_prefs(app, next, true);
     }
@@ -1081,6 +1277,13 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayState> {
         initial_prefs.map_corner == "bottom-right",
         None::<&str>,
     )?;
+    let edit_map_item = MenuItem::with_id(
+        app,
+        "map_edit",
+        "Unlock Mini-Map",
+        map_zoom_enabled(&initial_prefs),
+        None::<&str>,
+    )?;
     let map_reset = MenuItem::with_id(
         app,
         "map_reset",
@@ -1092,7 +1295,14 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayState> {
         app,
         "Mini-Map Position",
         true,
-        &[&map_tl, &map_tr, &map_bl, &map_br, &map_reset],
+        &[
+            &edit_map_item,
+            &map_tl,
+            &map_tr,
+            &map_bl,
+            &map_br,
+            &map_reset,
+        ],
     )?;
     let close_to_tray = CheckMenuItem::with_id(
         app,
@@ -1226,6 +1436,11 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayState> {
                     tray.set_overlay_corner(app, "bottom-right");
                 }
             }
+            "map_edit" => {
+                if let Some(tray) = app.try_state::<TrayState>() {
+                    tray.toggle_map_edit(app);
+                }
+            }
             "map_top_left" => {
                 if let Some(tray) = app.try_state::<TrayState>() {
                     tray.set_map_corner(app, "top-left");
@@ -1291,7 +1506,16 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayState> {
 
     let tray = builder.build(app)?;
 
+    let placement = load_placement(app, &initial_prefs.map_corner);
+    if placement.is_some() {
+        for item in [&map_tl, &map_tr, &map_bl, &map_br] {
+            let _ = item.set_checked(false);
+        }
+    }
     Ok(TrayState {
+        editing_map: AtomicBool::new(false),
+        placement: Mutex::new(placement),
+        edit_map_item,
         connected: AtomicBool::new(false),
         quitting: AtomicBool::new(false),
         game_foreground: AtomicBool::new(crate::ptt::is_the_isle_foreground()),
@@ -1354,6 +1578,9 @@ mod tests {
         assert_eq!(sanitized.close_behavior, "tray");
 
         let invalid = OverlayPrefs {
+            report_key: None,
+            report_alt_key: None,
+            retrace_key: None,
             visible: true,
             voice_status: true,
             notices: false,
@@ -1404,6 +1631,16 @@ mod tests {
         }
         .sanitized();
         assert_eq!(tray_pref.close_behavior, "tray");
+    }
+
+    #[test]
+    fn free_position_survives_resizing_and_negative_monitor_origins() {
+        let relative = fraction(-1084, -1920, 1920, 248);
+        assert_eq!(pixel(relative, -1920, 1920, 248), -1084);
+        assert_eq!(pixel(relative, 0, 1248, 248), 500);
+        assert_eq!(pixel(fraction(-1, 0, 1200, 248), 0, 1200, 248), 0);
+        assert_eq!(pixel(fraction(9999, 0, 1200, 248), 0, 1200, 248), 952);
+        assert_eq!(pixel(0.9, 100, 100, 248), 100);
     }
 
     #[test]

@@ -516,3 +516,36 @@ if (window.__TAURI__?.event?.listen) {
   window.__TAURI__.event.listen('map-overlay-state', ev => applyMapState(ev?.payload));
   window.__TAURI__.event.listen('map-overlay-config', ev => applyMapConfig(ev?.payload));
 }
+
+// The preview contains no player data, even if the game loses focus.
+if (window.__TAURI__?.event?.listen && window.__TAURI__?.core?.invoke) {
+  const editor = document.getElementById('map-editor');
+  const handle = document.getElementById('map-handle');
+  const hint = handle.querySelector('span');
+  let expiry;
+  async function request(action) {
+    if (editor.hidden) return;
+    try {
+      await window.__TAURI__.core.invoke('edit_map_position', { action });
+    } catch {
+      hint.textContent = 'Try again or cancel';
+    }
+  }
+  window.__TAURI__.event.listen('map-edit', ({ payload }) => {
+    editor.hidden = payload !== true;
+    hint.textContent = '✥  Drag to move';
+    clearTimeout(expiry);
+    if (!editor.hidden) expiry = setTimeout(() => request('cancel'), 90000);
+  });
+  handle.addEventListener('mousedown', event => {
+    if (event.button === 0) {
+      event.preventDefault();
+      void request('drag');
+    }
+  });
+  document.getElementById('map-lock').onclick = () => request('lock');
+  document.getElementById('map-cancel').onclick = () => request('cancel');
+  window.addEventListener('keydown', event => {
+    if (event.key === 'Escape') void request('cancel');
+  });
+}
